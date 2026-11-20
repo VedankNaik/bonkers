@@ -1,0 +1,104 @@
+import * as THREE from 'three';
+import type { Arena, Snapshot } from '../sim';
+import { interpolatePose } from './interpolate';
+
+const COLORS = {
+  sky: 0x9fd3f5,
+  platform: 0xf2e3c6,
+  lip: 0xe07a5f,
+  killHeight: 0x3d5a80,
+  body: 0x81b29a,
+};
+
+export interface SceneView {
+  /** Draw bodies interpolated between two consecutive snapshots. */
+  render(previous: Snapshot, current: Snapshot, alpha: number): void;
+}
+
+export function createSceneView(container: HTMLElement, arena: Arena): SceneView {
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(COLORS.sky);
+  scene.fog = new THREE.Fog(COLORS.sky, 40, 90);
+
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
+  camera.position.set(0, 16, 22);
+  camera.lookAt(0, -1, 0);
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x6b8fb3, 1.4));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+  sun.position.set(8, 20, 6);
+  sun.castShadow = true;
+  sun.shadow.camera.left = sun.shadow.camera.bottom = -14;
+  sun.shadow.camera.right = sun.shadow.camera.top = 14;
+  scene.add(sun);
+
+  for (const box of arena.boxes) {
+    const { center: c, halfExtents: h } = box;
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(h.x * 2, h.y * 2, h.z * 2),
+      new THREE.MeshLambertMaterial({ color: box.kind === 'lip' ? COLORS.lip : COLORS.platform }),
+    );
+    mesh.position.set(c.x, c.y, c.z);
+    mesh.receiveShadow = true;
+    mesh.castShadow = box.kind === 'lip';
+    scene.add(mesh);
+  }
+
+  // Faint plane marking the Kill height.
+  const killPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(200, 200),
+    new THREE.MeshBasicMaterial({ color: COLORS.killHeight, transparent: true, opacity: 0.25, depthWrite: false }),
+  );
+  killPlane.rotation.x = -Math.PI / 2;
+  killPlane.position.y = arena.killHeight;
+  scene.add(killPlane);
+
+  const bodyMeshes = new Map<string, THREE.Mesh>();
+  const bodyMaterial = new THREE.MeshLambertMaterial({ color: COLORS.body });
+
+  function meshFor(id: string, radius: number): THREE.Mesh {
+    let mesh = bodyMeshes.get(id);
+    if (!mesh) {
+      mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 24, 16), bodyMaterial);
+      mesh.castShadow = true;
+      scene.add(mesh);
+      bodyMeshes.set(id, mesh);
+    }
+    return mesh;
+  }
+
+  function resize(): void {
+    const { clientWidth: w, clientHeight: h } = container;
+    renderer.setSize(w, h);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  return {
+    render(previous, current, alpha) {
+      const previousById = new Map(previous.bodies.map((b) => [b.id, b]));
+      const seen = new Set<string>();
+      for (const body of current.bodies) {
+        seen.add(body.id);
+        const pose = interpolatePose(previousById.get(body.id), body, alpha);
+        const mesh = meshFor(body.id, body.shape.radius);
+        mesh.position.set(pose.position.x, pose.position.y, pose.position.z);
+        mesh.quaternion.set(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);
+      }
+      for (const [id, mesh] of bodyMeshes) {
+        if (seen.has(id)) continue;
+        scene.remove(mesh);
+        mesh.geometry.dispose();
+        bodyMeshes.delete(id);
+      }
+      renderer.render(scene, camera);
+    },
+  };
+}

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Bonkers</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #9fd3f5; font-family: system-ui, sans-serif; }
+      canvas { display: block; }
+      #hint { position: fixed; left: 12px; bottom: 12px; color: #12324a; font-size: 14px; opacity: 0.8; user-select: none; }
+      #status { position: fixed; inset: 0; display: grid; place-items: center; color: #12324a; }
+    </style>
+  </head>
+  <body>
+    <div id="status">Loading physics…</div>
+    <div id="hint">R: drop again</div>
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
+</html>
