@@ -60,9 +60,5 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
       });
       return { tick, bodies: poses, events: [] };
     },
-
-    dispose(): void {
-      world.free();
-    },
   };
 }

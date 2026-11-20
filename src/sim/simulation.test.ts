@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { createSimulation, type Simulation, type SimulationConfig } from './index';
+import { createSimulation, TICK_RATE, type Simulation, type SimulationConfig } from './index';
 
-const ONE_SECOND = 60;
+const ONE_SECOND = TICK_RATE;
 
 function stepFor(sim: Simulation, ticks: number): void {
   for (let i = 0; i < ticks; i++) sim.step({});

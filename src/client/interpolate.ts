@@ -1,9 +1,6 @@
-import type { BodyPose, Quat, Vec3 } from '../sim';
+import type { BodyPose, Quat } from '../sim';
 
-export interface InterpolatedPose {
-  readonly position: Vec3;
-  readonly rotation: Quat;
-}
+export type InterpolatedPose = Pick<BodyPose, 'position' | 'rotation'>;
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;

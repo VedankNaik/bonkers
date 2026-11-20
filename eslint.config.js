@@ -15,6 +15,8 @@ const browserOnlyGlobals = [
   ]),
 ];
 
+const HEADLESS_SIM = 'The sim is headless (ADR 0002): rendering belongs in src/client.';
+
 export default tseslint.config(
   { ignores: ['dist', 'coverage', 'node_modules'] },
   js.configs.recommended,
@@ -40,10 +42,10 @@ export default tseslint.config(
         'error',
         {
           paths: [
-            { name: 'three', message: 'The sim is headless (ADR 0002): rendering belongs in src/client.' },
+            { name: 'three', message: HEADLESS_SIM },
           ],
           patterns: [
-            { group: ['three/*'], message: 'The sim is headless (ADR 0002): rendering belongs in src/client.' },
+            { group: ['three/*'], message: HEADLESS_SIM },
             { group: ['**/client', '**/client/*'], message: 'The sim must not depend on the client (ADR 0002).' },
           ],
         },

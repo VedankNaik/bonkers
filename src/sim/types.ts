@@ -82,6 +82,4 @@ export interface Simulation {
   /** Advance exactly one fixed tick of 1 / TICK_RATE seconds. */
   step(inputs: InputsByCharacterId): void;
   snapshot(): Snapshot;
-  /** Free the underlying physics world. The sim must not be used afterwards. */
-  dispose(): void;
 }
