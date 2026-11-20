@@ -32,24 +32,79 @@ export interface InputCommand {
 
 export type InputsByCharacterId = Readonly<Record<CharacterId, InputCommand>>;
 
-/** A loose sphere dropped into the Arena; scaffolding until Characters exist. */
+/** A loose sphere dropped or thrown into the Arena; scaffolding for tests. */
 export interface TestBodySpec {
   readonly id: string;
   readonly radius: number;
   readonly position: Vec3;
+  /** Initial velocity; at rest if omitted. */
+  readonly velocity?: Vec3;
 }
 
 export interface SimulationConfig {
   readonly testBodies?: readonly TestBodySpec[];
+  /** Overrides for the starting Tuning values. */
+  readonly tuning?: Partial<Tuning>;
 }
 
-export type BodyShape = { readonly kind: 'sphere'; readonly radius: number };
+export interface CharacterSpec {
+  readonly id: CharacterId;
+  /** Ground point the Character stands on (between its feet). */
+  readonly position: Vec3;
+}
+
+/**
+ * Live feel values (ADR 0001). Stiffness and damping are acceleration-based,
+ * so they mean the same thing whatever a body part weighs.
+ */
+export interface Tuning {
+  /** Joint motor stiffness pulling each joint toward the standing pose (1/s^2). */
+  readonly motorStiffness: number;
+  /** Joint motor damping (1/s). */
+  readonly motorDamping: number;
+  /** Pelvis spring stiffness holding the pelvis at standing height (1/s^2). */
+  readonly pelvisSpring: number;
+  /** Pelvis spring damping (1/s). */
+  readonly pelvisDamping: number;
+  /** Damping of the pelvis's horizontal velocity while on the ground, so Characters don't skate (1/s). */
+  readonly groundDrag: number;
+  /** Upright torque stiffness keeping the torso vertical (1/s^2). */
+  readonly uprightTorque: number;
+  /** Upright torque damping (1/s). */
+  readonly uprightDamping: number;
+}
+
+/** A capsule's axis is its local y axis; halfHeight excludes the end caps. */
+export type BodyShape =
+  | { readonly kind: 'sphere'; readonly radius: number }
+  | { readonly kind: 'capsule'; readonly radius: number; readonly halfHeight: number };
 
 export interface BodyPose {
+  /** Unique across the whole sim. */
   readonly id: string;
   readonly shape: BodyShape;
   readonly position: Vec3;
   readonly rotation: Quat;
+}
+
+export type BodyPartName =
+  | 'head'
+  | 'torso'
+  | 'pelvis'
+  | 'leftUpperArm'
+  | 'leftForearm'
+  | 'rightUpperArm'
+  | 'rightForearm'
+  | 'leftLeg'
+  | 'rightLeg';
+
+export interface BodyPartPose extends BodyPose {
+  readonly part: BodyPartName;
+}
+
+export interface CharacterSnapshot {
+  readonly id: CharacterId;
+  readonly bodies: readonly BodyPartPose[];
 }
 
 /** Events emitted during a tick (Ring-out, respawn, ...). None exist yet. */
@@ -58,7 +113,10 @@ export type SimEvent = never;
 export interface Snapshot {
   /** Number of ticks stepped so far. */
   readonly tick: number;
+  /** Loose test bodies. */
   readonly bodies: readonly BodyPose[];
+  /** In the order they were added. */
+  readonly characters: readonly CharacterSnapshot[];
   readonly events: readonly SimEvent[];
 }
 
@@ -79,7 +137,15 @@ export interface Arena {
 
 export interface Simulation {
   readonly arena: Arena;
-  /** Advance exactly one fixed tick of 1 / TICK_RATE seconds. */
+  /** Current Tuning values. */
+  readonly tuning: Tuning;
+  /** Add a Character standing at spec.position. Throws if the id is already in use. */
+  addCharacter(spec: CharacterSpec): void;
+  /** Throws if no Character has this id. */
+  removeCharacter(id: CharacterId): void;
+  /** Change Tuning values; applies to every Character from the next tick. */
+  setTuning(changes: Partial<Tuning>): void;
+  /** Advance exactly one fixed tick of 1 / TICK_RATE seconds. A Character with no input is a Dummy. */
   step(inputs: InputsByCharacterId): void;
   snapshot(): Snapshot;
 }

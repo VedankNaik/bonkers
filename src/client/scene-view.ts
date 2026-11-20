@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Arena, Snapshot } from '../sim';
+import type { Arena, BodyPose, BodyShape, CharacterId, Snapshot } from '../sim';
 import { interpolatePose } from './interpolate';
 
 const COLORS = {
@@ -7,15 +7,32 @@ const COLORS = {
   platform: 0xf2e3c6,
   lip: 0xe07a5f,
   killHeight: 0x3d5a80,
-  body: 0x81b29a,
+  testBody: 0x81b29a,
+  player: 0xf4a259,
+  dummy: 0x9b8fd4,
 };
+
+export interface SceneViewOptions {
+  /** The Character the player controls, drawn in its own colour. */
+  readonly playerCharacterId: CharacterId;
+}
 
 export interface SceneView {
   /** Draw bodies interpolated between two consecutive snapshots. */
   render(previous: Snapshot, current: Snapshot, alpha: number): void;
 }
 
-export function createSceneView(container: HTMLElement, arena: Arena): SceneView {
+function geometryFor(shape: BodyShape): THREE.BufferGeometry {
+  switch (shape.kind) {
+    case 'sphere':
+      return new THREE.SphereGeometry(shape.radius, 24, 16);
+    case 'capsule':
+      // Both the sim's and Three's capsules run along local y.
+      return new THREE.CapsuleGeometry(shape.radius, shape.halfHeight * 2, 8, 16);
+  }
+}
+
+export function createSceneView(container: HTMLElement, arena: Arena, { playerCharacterId }: SceneViewOptions): SceneView {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.shadowMap.enabled = true;
@@ -59,15 +76,19 @@ export function createSceneView(container: HTMLElement, arena: Arena): SceneView
   scene.add(killPlane);
 
   const bodyMeshes = new Map<string, THREE.Mesh>();
-  const bodyMaterial = new THREE.MeshLambertMaterial({ color: COLORS.body });
+  const materials = {
+    testBody: new THREE.MeshLambertMaterial({ color: COLORS.testBody }),
+    player: new THREE.MeshLambertMaterial({ color: COLORS.player }),
+    dummy: new THREE.MeshLambertMaterial({ color: COLORS.dummy }),
+  };
 
-  function meshFor(id: string, radius: number): THREE.Mesh {
-    let mesh = bodyMeshes.get(id);
+  function meshFor(body: BodyPose, material: THREE.Material): THREE.Mesh {
+    let mesh = bodyMeshes.get(body.id);
     if (!mesh) {
-      mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 24, 16), bodyMaterial);
+      mesh = new THREE.Mesh(geometryFor(body.shape), material);
       mesh.castShadow = true;
       scene.add(mesh);
-      bodyMeshes.set(id, mesh);
+      bodyMeshes.set(body.id, mesh);
     }
     return mesh;
   }
@@ -81,14 +102,23 @@ export function createSceneView(container: HTMLElement, arena: Arena): SceneView
   window.addEventListener('resize', resize);
   resize();
 
+  function allBodies(snapshot: Snapshot): { body: BodyPose; material: THREE.Material }[] {
+    const bodies = snapshot.bodies.map((body) => ({ body, material: materials.testBody }));
+    for (const character of snapshot.characters) {
+      const material = character.id === playerCharacterId ? materials.player : materials.dummy;
+      for (const body of character.bodies) bodies.push({ body, material });
+    }
+    return bodies;
+  }
+
   return {
     render(previous, current, alpha) {
-      const previousById = new Map(previous.bodies.map((b) => [b.id, b]));
+      const previousById = new Map(allBodies(previous).map(({ body }) => [body.id, body]));
       const seen = new Set<string>();
-      for (const body of current.bodies) {
+      for (const { body, material } of allBodies(current)) {
         seen.add(body.id);
         const pose = interpolatePose(previousById.get(body.id), body, alpha);
-        const mesh = meshFor(body.id, body.shape.radius);
+        const mesh = meshFor(body, material);
         mesh.position.set(pose.position.x, pose.position.y, pose.position.z);
         mesh.quaternion.set(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);
       }

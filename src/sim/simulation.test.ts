@@ -97,4 +97,26 @@ describe('reproducibility', () => {
     // The bodies collide with each other, so any divergence would compound.
     expect(secondSnapshots).toEqual(firstSnapshots);
   });
+
+  it('stays reproducible with Characters knocking into each other', async () => {
+    const config: SimulationConfig = {
+      testBodies: [{ id: 'ball', radius: 0.25, position: { x: -1.2, y: 1.5, z: 0 }, velocity: { x: 5, y: 1, z: 0 } }],
+    };
+    const [first, second] = await Promise.all([createSimulation(config), createSimulation(config)]);
+    for (const sim of [first, second]) {
+      sim.addCharacter({ id: 'a', position: { x: 0, y: 0, z: 0 } });
+      sim.addCharacter({ id: 'b', position: { x: 0.7, y: 0, z: 0.1 } });
+    }
+
+    const firstSnapshots = [];
+    const secondSnapshots = [];
+    for (let i = 0; i < 3 * ONE_SECOND; i++) {
+      first.step({});
+      second.step({});
+      firstSnapshots.push(first.snapshot());
+      secondSnapshots.push(second.snapshot());
+    }
+
+    expect(secondSnapshots).toEqual(firstSnapshots);
+  });
 });
