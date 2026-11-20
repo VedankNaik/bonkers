@@ -7,5 +7,4 @@ Wobbly physics party brawler that runs in the browser. Grab, punch, and throw yo
 - Three.js (rendering)
 - Rapier WASM (physics, active ragdolls)
 - TypeScript + Vite
-- Authoritative Node server running the same Rapier sim
-- Colyseus (rooms / matchmaking)
+- Online (later): host's browser runs the authoritative sim, peers connect over WebRTC, small signalling service for room codes (see docs/adr/0003)
