@@ -8,10 +8,13 @@
       html, body { margin: 0; height: 100%; overflow: hidden; background: #9fd3f5; font-family: system-ui, sans-serif; }
       canvas { display: block; }
       #status { position: fixed; inset: 0; display: grid; place-items: center; color: #12324a; }
+      #hint { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px; background: rgb(18 50 74 / 0.75); color: #fff; font-size: 14px; pointer-events: none; }
+      #hint[hidden] { display: none; }
     </style>
   </head>
   <body>
     <div id="status">Loading physics…</div>
+    <div id="hint">Click to look around · WASD move · Space jump · R respawn · Esc frees the mouse</div>
     <script type="module" src="/src/client/main.ts"></script>
   </body>
 </html>

@@ -1,5 +1,7 @@
-import { createSimulation, TICK_RATE, type CharacterId, type Snapshot, type Vec3 } from '../sim';
+import { createSimulation, NO_INPUT, TICK_RATE, type CharacterId, type InputCommand, type Snapshot, type Vec3 } from '../sim';
+import { inputCommandFor } from './camera-input';
 import { startFixedTickLoop } from './fixed-tick-loop';
+import { createOrbitCamera } from './orbit-camera';
 import { createPlayerInput } from './player-input';
 import { createSceneView } from './scene-view';
 import { createTuningPanel } from './tuning-panel';
@@ -20,6 +22,11 @@ function dummySpawn(index: number): Vec3 {
   const angle = Math.PI + index * GOLDEN_ANGLE;
   const ring = DUMMY_RINGS[Math.floor(index / DUMMIES_PER_RING) % DUMMY_RINGS.length] ?? 0;
   return { x: Math.sin(angle) * ring, y: 0, z: Math.cos(angle) * ring };
+}
+
+/** The player Character's torso in a snapshot: what the Orbit camera follows. */
+function playerTorso(snapshot: Snapshot) {
+  return snapshot.characters.find((c) => c.id === PLAYER_ID)?.bodies.find((b) => b.part === 'torso');
 }
 
 async function main(): Promise<void> {
@@ -47,15 +54,25 @@ async function main(): Promise<void> {
   const view = createSceneView(document.body, sim.arena, { playerCharacterId: PLAYER_ID });
   createTuningPanel({ sim, addDummy, removeDummy, dummyCount: () => dummyIds.length });
   const playerInput = createPlayerInput(window);
+  const hint = document.getElementById('hint');
+  const orbitCamera = createOrbitCamera(view.canvas, (locked) => hint?.toggleAttribute('hidden', locked));
+
+  const playerCommand = (): InputCommand => {
+    const controls = playerInput.nextControls();
+    const torso = playerTorso(current);
+    // The player's Character is always in the sim; without it there is nothing to steer.
+    if (!torso) return NO_INPUT;
+    return inputCommandFor({ mode: 'orbit', pose: orbitCamera.poseAround(torso) }, controls);
+  };
 
   startFixedTickLoop({
     tickRate: TICK_RATE,
     tick: () => {
-      sim.step({ [PLAYER_ID]: playerInput.nextCommand() });
+      sim.step({ [PLAYER_ID]: playerCommand() });
       previous = current;
       current = sim.snapshot();
     },
-    render: (alpha) => view.render(previous, current, alpha),
+    render: (alpha) => view.render(previous, current, alpha, orbitCamera.poseAround),
   });
 }
 

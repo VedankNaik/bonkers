@@ -1,27 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createSimulation, type Simulation } from './index';
-import { ONE_SECOND, partPose, stepFor } from './test-support';
-
-/** Head centre height when standing is about 2 m; well below that means fallen over. */
-const UPRIGHT_HEAD_HEIGHT = 1.7;
-
-/** Cosine of the torso's tilt from vertical: 1 is perfectly upright. */
-function torsoUprightness(sim: Simulation, characterId: string): number {
-  const { x, z } = partPose(sim, characterId, 'torso').rotation;
-  return 1 - 2 * (x * x + z * z);
-}
-
-/** Lowest head height and uprightness seen over the given number of ticks. */
-function worstPostureOver(sim: Simulation, characterId: string, ticks: number) {
-  let lowestHead = Infinity;
-  let leastUpright = Infinity;
-  for (let i = 0; i < ticks; i++) {
-    sim.step({});
-    lowestHead = Math.min(lowestHead, partPose(sim, characterId, 'head').position.y);
-    leastUpright = Math.min(leastUpright, torsoUprightness(sim, characterId));
-  }
-  return { lowestHead, leastUpright };
-}
+import { createSimulation } from './index';
+import { ONE_SECOND, partPose, stepFor, torsoUprightness, UPRIGHT_HEAD_HEIGHT, worstPostureOver } from './test-support';
 
 describe('Characters', () => {
   it('can be added and removed; the snapshot holds a pose for each of their body parts', async () => {

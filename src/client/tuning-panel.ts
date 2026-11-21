@@ -24,6 +24,20 @@ const BALANCE_SLIDERS: readonly Slider[] = [
   ['uprightDamping', 'upright damping', 100],
 ];
 
+const MOVEMENT_SLIDERS: readonly Slider[] = [
+  ['moveForce', 'move force', 40],
+  ['turnTorque', 'turn torque', 1000],
+  ['turnDamping', 'turn damping', 100],
+  ['jumpSpeed', 'jump speed', 10],
+];
+
+const STEPPING_SLIDERS: readonly Slider[] = [
+  ['stepFrequency', 'frequency (Hz)', 6],
+  ['stepAngle', 'swing (rad)', 1.2],
+  ['stepStiffness', 'hip stiffness', 4000],
+  ['stepDamping', 'hip damping', 200],
+];
+
 const SANDBOX_SLIDERS: readonly Slider[] = [['respawnDelay', 'respawn delay (s)', 10]];
 
 /**
@@ -46,6 +60,8 @@ export function createTuningPanel({ sim, addDummy, removeDummy, dummyCount }: Tu
   };
   addSliders(gui.addFolder('Joint motors'), MOTOR_SLIDERS);
   addSliders(gui.addFolder('Balance assist'), BALANCE_SLIDERS);
+  addSliders(gui.addFolder('Movement'), MOVEMENT_SLIDERS);
+  addSliders(gui.addFolder('Stepping'), STEPPING_SLIDERS);
   addSliders(gui.addFolder('Sandbox'), SANDBOX_SLIDERS);
 
   const dummies = gui.addFolder('Dummies');

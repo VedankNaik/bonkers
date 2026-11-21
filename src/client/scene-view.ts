@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import type { Arena, BodyPose, BodyShape, CharacterId, Snapshot } from '../sim';
-import { interpolatePose } from './interpolate';
+import type { Arena, BodyPartName, BodyPose, BodyShape, CharacterId, Snapshot } from '../sim';
+import { orbitCameraPosition, type OrbitCameraPose } from './camera-input';
+import { interpolatePose, type InterpolatedPose } from './interpolate';
 
 const COLORS = {
   sky: 0x9fd3f5,
@@ -17,9 +18,14 @@ export interface SceneViewOptions {
   readonly playerCharacterId: CharacterId;
 }
 
+/** The Orbit camera's pose around the player's (interpolated) torso. */
+export type CameraPoseAround = (torso: InterpolatedPose) => OrbitCameraPose;
+
 export interface SceneView {
-  /** Draw bodies interpolated between two consecutive snapshots. */
-  render(previous: Snapshot, current: Snapshot, alpha: number): void;
+  /** The canvas drawn into; the Orbit camera locks the pointer to it. */
+  readonly canvas: HTMLCanvasElement;
+  /** Draw bodies interpolated between two consecutive snapshots, seen from the Orbit camera. */
+  render(previous: Snapshot, current: Snapshot, alpha: number, cameraPoseAround: CameraPoseAround): void;
 }
 
 function geometryFor(shape: BodyShape): THREE.BufferGeometry {
@@ -42,9 +48,7 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
   scene.background = new THREE.Color(COLORS.sky);
   scene.fog = new THREE.Fog(COLORS.sky, 40, 90);
 
-  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
-  camera.position.set(0, 16, 22);
-  camera.lookAt(0, -1, 0);
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 200);
 
   scene.add(new THREE.HemisphereLight(0xffffff, 0x6b8fb3, 1.4));
   const sun = new THREE.DirectionalLight(0xffffff, 1.6);
@@ -106,30 +110,40 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
     readonly body: BodyPose;
     readonly material: THREE.Material;
     readonly characterId?: CharacterId;
+    readonly part?: BodyPartName;
   }
 
   function allBodies(snapshot: Snapshot): DrawnBody[] {
     const bodies: DrawnBody[] = snapshot.bodies.map((body) => ({ body, material: materials.testBody }));
     for (const character of snapshot.characters) {
       const material = character.id === playerCharacterId ? materials.player : materials.dummy;
-      for (const body of character.bodies) bodies.push({ body, material, characterId: character.id });
+      for (const body of character.bodies) bodies.push({ body, material, characterId: character.id, part: body.part });
     }
     return bodies;
   }
 
+  function placeCamera(pose: OrbitCameraPose): void {
+    const position = orbitCameraPosition(pose);
+    camera.position.set(position.x, position.y, position.z);
+    camera.lookAt(pose.target.x, pose.target.y, pose.target.z);
+  }
+
   return {
-    render(previous, current, alpha) {
+    canvas: renderer.domElement,
+
+    render(previous, current, alpha, cameraPoseAround) {
       const previousById = new Map(allBodies(previous).map(({ body }) => [body.id, body]));
       // A respawned Character jumped there this tick; don't draw it sweeping up from below.
       const respawned = new Set(current.events.filter((e) => e.kind === 'respawn').map((e) => e.characterId));
       const seen = new Set<string>();
-      for (const { body, material, characterId } of allBodies(current)) {
+      for (const { body, material, characterId, part } of allBodies(current)) {
         seen.add(body.id);
         const from = characterId !== undefined && respawned.has(characterId) ? undefined : previousById.get(body.id);
         const pose = interpolatePose(from, body, alpha);
         const mesh = meshFor(body, material);
         mesh.position.set(pose.position.x, pose.position.y, pose.position.z);
         mesh.quaternion.set(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);
+        if (characterId === playerCharacterId && part === 'torso') placeCamera(cameraPoseAround(pose));
       }
       for (const [id, mesh] of bodyMeshes) {
         if (seen.has(id)) continue;

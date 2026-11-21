@@ -2,6 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { buildArena, clearRespawnSpot, respawnPoint } from './arena';
 import { bodyPose } from './body-pose';
 import { CHARACTER_DENSITY, createCharacter, type Character } from './character';
+import { NO_INPUT } from './input';
 import type {
   CharacterId,
   InputsByCharacterId,
@@ -27,6 +28,14 @@ const DEFAULT_TUNING: Tuning = {
   groundDrag: 4,
   uprightTorque: 400,
   uprightDamping: 40,
+  moveForce: 12,
+  turnTorque: 150,
+  turnDamping: 25,
+  jumpSpeed: 4.5,
+  stepFrequency: 2,
+  stepAngle: 0.5,
+  stepStiffness: 1500,
+  stepDamping: 60,
   respawnDelay: 2,
 };
 
@@ -148,7 +157,6 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
       for (const { character } of characters.values()) character.applyMotorTuning(tuning);
     },
 
-    // Characters act only on respawn requests so far; otherwise each behaves as a Dummy.
     step(inputs: InputsByCharacterId): void {
       events = [];
       for (const entry of characters.values()) {
@@ -156,7 +164,7 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
         if (requested && !entry.respawnRequestedLastTick) respawn(entry);
         entry.respawnRequestedLastTick = requested;
       }
-      for (const { character } of characters.values()) character.applyBalance(tuning, world.timestep);
+      for (const { id, character } of characters.values()) character.drive(inputs[id] ?? NO_INPUT, tuning, world.timestep);
       world.step();
       tick++;
       for (const entry of characters.values()) updateRingOut(entry);

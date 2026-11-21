@@ -75,6 +75,22 @@ export interface Tuning {
   readonly uprightTorque: number;
   /** Upright torque damping (1/s). */
   readonly uprightDamping: number;
+  /** Horizontal acceleration toward the movement direction while on the ground (m/s^2). Top speed is moveForce / groundDrag. */
+  readonly moveForce: number;
+  /** Torque stiffness turning the Character to face the way it last moved (1/s^2). */
+  readonly turnTorque: number;
+  /** Turning torque damping (1/s). */
+  readonly turnDamping: number;
+  /** Upward speed a jump gives the whole body (m/s). */
+  readonly jumpSpeed: number;
+  /** Full stepping cycles (a step with each leg) per second while moving (Hz). */
+  readonly stepFrequency: number;
+  /** How far each leg swings forward and back from vertical while stepping (radians). */
+  readonly stepAngle: number;
+  /** Hip motor stiffness swinging the legs (1/s^2); stiffer than the other joints so steps beat foot friction. */
+  readonly stepStiffness: number;
+  /** Hip motor damping for the leg swing (1/s). */
+  readonly stepDamping: number;
   /** Seconds a rung-out Character waits before respawning in the Sandbox. */
   readonly respawnDelay: number;
 }
