@@ -5,6 +5,7 @@ import {
   type BodyPartName,
   type CharacterId,
   type CharacterSnapshot,
+  type HandSide,
   type InputCommand,
   type Snapshot,
   type Vec3,
@@ -21,13 +22,18 @@ import { between, seededRandom, type Random } from './random';
  * - its aim wobbles a little;
  * - it sticks with the Character it is going after for a while, rather than changing its mind
  *   every tick.
+ * It goes after the nearest Character, closes to fighting distance and taps Punches at its
+ * head, alternating Hands; with its own Stun meter high it backs off until it has drained.
  * Its randomness is seeded, so a given seed always plays the same.
  */
 
-/** Distance between pelvises (m) the NPC closes to before fighting: within a Punch's reach, but clear of the other's arms. */
-const FIGHTING_DISTANCE = 0.8;
+/**
+ * Distance between pelvises (m) the NPC closes to before fighting: close enough that its Punches
+ * land hard, not at full stretch (from 0.8 m they barely outpace the Stun meter's drain).
+ */
+const FIGHTING_DISTANCE = 0.65;
 /** Once in range, the NPC only walks in again when the target gets further away than this (m). */
-const CHASE_DISTANCE = 1.0;
+const CHASE_DISTANCE = 0.85;
 /**
  * Over this last stretch before fighting distance (m) the NPC eases off the movement input:
  * at full walking speed it would carry on most of a metre after letting go.
@@ -51,6 +57,20 @@ const RETHINK_TIME = 0.75;
 const RETHINK_SPREAD = 0.2;
 /** A pelvis below this height (m) has gone over the edge: no longer in play. */
 const FALLEN_HEIGHT = -1;
+/** Within this distance between pelvises (m) the target is in reach: the NPC Punches. */
+const PUNCH_RANGE = 1.1;
+/** Time (s) from one Punch to the next: two to three a second, like a player tapping. */
+const PUNCH_INTERVAL = { min: 0.33, max: 0.5 } as const;
+/** How long (s) a Punch's tap holds the button: a quick click, well inside the sim's tap time, so never a Grab. */
+const TAP_TIME = { min: 0.05, max: 0.1 } as const;
+/** No Hand buttons held. */
+const NO_HANDS: Readonly<Record<HandSide, boolean>> = { left: false, right: false };
+/** With its own Stun meter this full, the NPC backs off from its target to let it drain... */
+const BACK_OFF_AT = 0.4;
+/** ...and only closes in again once it has drained to this. */
+const RECOVERED_AT = 0.15;
+/** How far from its target (m, between pelvises) a backing-off NPC keeps. */
+const BACK_OFF_DISTANCE = 2.5;
 
 export interface NpcOptions {
   /** The Character this NPC plays. */
@@ -88,6 +108,41 @@ function platformHalfSize(arena: Arena): { readonly x: number; readonly z: numbe
   return { x: platform.halfExtents.x, z: platform.halfExtents.z };
 }
 
+/**
+ * The rhythm of an NPC's Punches: while the target is in reach, a quick tap now and then,
+ * alternating Hands. Call `next` once a tick for that tick's Hand buttons.
+ */
+interface PunchRhythm {
+  next(inReach: boolean): Readonly<Record<HandSide, boolean>>;
+  /** Drop any tap under way (the NPC is out of play). */
+  stop(): void;
+}
+
+function createPunchRhythm(random: Random): PunchRhythm {
+  let tick = 0;
+  let nextPunchAt = 0;
+  let hand: HandSide = 'right';
+  /** Ticks the current tap still holds its button. */
+  let tapLeft = 0;
+  return {
+    next(inReach) {
+      if (tapLeft === 0 && inReach && tick >= nextPunchAt) {
+        hand = hand === 'right' ? 'left' : 'right';
+        tapLeft = Math.max(1, Math.round(between(random, TAP_TIME.min, TAP_TIME.max) * TICK_RATE));
+        nextPunchAt = tick + Math.round(between(random, PUNCH_INTERVAL.min, PUNCH_INTERVAL.max) * TICK_RATE);
+      }
+      tick++;
+      // A tap under way is finished even if the target slips out of reach: letting go early is still a Punch.
+      if (tapLeft === 0) return NO_HANDS;
+      tapLeft--;
+      return { ...NO_HANDS, [hand]: true };
+    },
+    stop() {
+      tapLeft = 0;
+    },
+  };
+}
+
 /** A random offset up to `size` along each axis. */
 function randomOffset(random: Random, size: number): Vec3 {
   return { x: between(random, -size, size), y: between(random, -size, size), z: between(random, -size, size) };
@@ -113,6 +168,9 @@ export function createNpc(arena: Arena, { characterId, seed }: NpcOptions): Npc 
   let closingIn = true;
   /** Whether the NPC is walking back from the edge to safe ground. */
   let backingOffEdge = false;
+  /** Whether the NPC is keeping its distance until its Stun meter drains. */
+  let lettingMeterDrain = false;
+  const punchRhythm = createPunchRhythm(random);
 
   /** How far outside the safe ground the pelvis is along each axis (m; negative inside). */
   function overSafeLine(pelvis: Vec3) {
@@ -172,6 +230,23 @@ export function createNpc(arena: Arena, { characterId, seed }: NpcOptions): Npc 
     return keptOnSafeGround(myPelvis, toward);
   }
 
+  /**
+   * Movement away from the target, out to the back-off distance, never past the safe line. With
+   * the edge behind it, it slides sideways along the line instead of standing stuck by the target.
+   */
+  function keepAway(myPelvis: Vec3, targetPelvis: Vec3): Vec3 {
+    const gap = horizontalGap(myPelvis, targetPelvis);
+    if (gap >= BACK_OFF_DISTANCE || gap === 0) return STILL;
+    const away = { x: (myPelvis.x - targetPelvis.x) / gap, y: 0, z: (myPelvis.z - targetPelvis.z) / gap };
+    const sideways = [away, { x: -away.z, y: 0, z: away.x }, { x: away.z, y: 0, z: -away.x }];
+    let best = STILL;
+    for (const direction of sideways) {
+      const move = keptOnSafeGround(myPelvis, direction);
+      if (Math.hypot(move.x, move.z) > Math.hypot(best.x, best.z) + 0.25) best = move;
+    }
+    return best;
+  }
+
   return {
     characterId,
 
@@ -186,7 +261,14 @@ export function createNpc(arena: Arena, { characterId, seed }: NpcOptions): Npc 
       const me = latest.characters.find((c) => c.id === characterId);
       // Gone over the edge (or not in the sim): nothing left to do but fall.
       const myPelvis = me && stillInPlay(me) ? partOf(me, 'pelvis') : undefined;
-      if (!myPelvis) return NO_INPUT;
+      if (!me || !myPelvis) {
+        punchRhythm.stop();
+        return NO_INPUT;
+      }
+
+      // With its Stun meter high, it keeps its distance until the meter has drained.
+      if (me.stunMeter >= BACK_OFF_AT) lettingMeterDrain = true;
+      else if (me.stunMeter <= RECOVERED_AT) lettingMeterDrain = false;
 
       // Staying on the Arena comes first.
       const over = overSafeLine(myPelvis);
@@ -197,9 +279,17 @@ export function createNpc(arena: Arena, { characterId, seed }: NpcOptions): Npc 
       const targetPelvis = target && partOf(target, 'pelvis');
       const targetHead = target && partOf(target, 'head');
       const facingTarget = targetHead ? { aimPoint: aimAt(targetHead), faceAimPoint: true } : {};
-      if (backingOffEdge) return { ...NO_INPUT, ...facingTarget, move: backToSafety(myPelvis) };
-      if (!targetPelvis) return NO_INPUT;
-      return { ...NO_INPUT, ...facingTarget, move: approach(myPelvis, targetPelvis) };
+
+      // By priority: off the edge, then away to let its Stun meter drain, then in to fight.
+      let move = STILL;
+      let inReach = false;
+      if (backingOffEdge) move = backToSafety(myPelvis);
+      else if (targetPelvis && lettingMeterDrain) move = keepAway(myPelvis, targetPelvis);
+      else if (targetPelvis) {
+        move = approach(myPelvis, targetPelvis);
+        inReach = horizontalGap(myPelvis, targetPelvis) <= PUNCH_RANGE;
+      }
+      return { ...NO_INPUT, ...facingTarget, move, hands: punchRhythm.next(inReach) };
     },
   };
 }
