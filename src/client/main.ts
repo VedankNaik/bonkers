@@ -1,5 +1,6 @@
 import { createSimulation, TICK_RATE, type CharacterId, type Snapshot, type Vec3 } from '../sim';
 import { startFixedTickLoop } from './fixed-tick-loop';
+import { createPlayerInput } from './player-input';
 import { createSceneView } from './scene-view';
 import { createTuningPanel } from './tuning-panel';
 
@@ -45,11 +46,12 @@ async function main(): Promise<void> {
   document.getElementById('status')?.remove();
   const view = createSceneView(document.body, sim.arena, { playerCharacterId: PLAYER_ID });
   createTuningPanel({ sim, addDummy, removeDummy, dummyCount: () => dummyIds.length });
+  const playerInput = createPlayerInput(window);
 
   startFixedTickLoop({
     tickRate: TICK_RATE,
     tick: () => {
-      sim.step({});
+      sim.step({ [PLAYER_ID]: playerInput.nextCommand() });
       previous = current;
       current = sim.snapshot();
     },

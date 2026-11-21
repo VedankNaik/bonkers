@@ -49,7 +49,10 @@ export interface SimulationConfig {
 
 export interface CharacterSpec {
   readonly id: CharacterId;
-  /** Ground point the Character stands on (between its feet). */
+  /**
+   * Ground point the Character stands on (between its feet). It respawns here too,
+   * or at the Arena's centre if this point is not on the Arena.
+   */
   readonly position: Vec3;
 }
 
@@ -72,6 +75,8 @@ export interface Tuning {
   readonly uprightTorque: number;
   /** Upright torque damping (1/s). */
   readonly uprightDamping: number;
+  /** Seconds a rung-out Character waits before respawning in the Sandbox. */
+  readonly respawnDelay: number;
 }
 
 /** A capsule's axis is its local y axis; halfHeight excludes the end caps. */
@@ -107,8 +112,15 @@ export interface CharacterSnapshot {
   readonly bodies: readonly BodyPartPose[];
 }
 
-/** Events emitted during a tick (Ring-out, respawn, ...). None exist yet. */
-export type SimEvent = never;
+/**
+ * Something that happened to a Character during a tick.
+ * - ringOut: its body fell below the Kill height.
+ * - respawn: it was put back standing on the Arena (after a Ring-out, or on request).
+ */
+export interface SimEvent {
+  readonly kind: 'ringOut' | 'respawn';
+  readonly characterId: CharacterId;
+}
 
 export interface Snapshot {
   /** Number of ticks stepped so far. */
@@ -117,6 +129,7 @@ export interface Snapshot {
   readonly bodies: readonly BodyPose[];
   /** In the order they were added. */
   readonly characters: readonly CharacterSnapshot[];
+  /** Events emitted during the most recent tick, in order. */
   readonly events: readonly SimEvent[];
 }
 

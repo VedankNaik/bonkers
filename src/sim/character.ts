@@ -66,6 +66,8 @@ export interface Character {
   applyBalance(tuning: Tuning, dt: number): void;
   /** Push motor stiffness and damping into every joint. */
   applyMotorTuning(tuning: Tuning): void;
+  /** Height of the pelvis centre: where the body is, for Ring-out. */
+  pelvisHeight(): number;
   snapshot(): CharacterSnapshot;
   /** Remove every body (and with them, colliders and joints) from the world. */
   destroy(): void;
@@ -182,6 +184,10 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
       for (const joint of joints) {
         for (const axis of ANGULAR_AXES) joint.configureMotorPosition(axis, 0, tuning.motorStiffness, tuning.motorDamping);
       }
+    },
+
+    pelvisHeight() {
+      return pelvis.translation().y;
     },
 
     snapshot() {

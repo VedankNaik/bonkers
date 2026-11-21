@@ -102,11 +102,17 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
   window.addEventListener('resize', resize);
   resize();
 
-  function allBodies(snapshot: Snapshot): { body: BodyPose; material: THREE.Material }[] {
-    const bodies = snapshot.bodies.map((body) => ({ body, material: materials.testBody }));
+  interface DrawnBody {
+    readonly body: BodyPose;
+    readonly material: THREE.Material;
+    readonly characterId?: CharacterId;
+  }
+
+  function allBodies(snapshot: Snapshot): DrawnBody[] {
+    const bodies: DrawnBody[] = snapshot.bodies.map((body) => ({ body, material: materials.testBody }));
     for (const character of snapshot.characters) {
       const material = character.id === playerCharacterId ? materials.player : materials.dummy;
-      for (const body of character.bodies) bodies.push({ body, material });
+      for (const body of character.bodies) bodies.push({ body, material, characterId: character.id });
     }
     return bodies;
   }
@@ -114,10 +120,13 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
   return {
     render(previous, current, alpha) {
       const previousById = new Map(allBodies(previous).map(({ body }) => [body.id, body]));
+      // A respawned Character jumped there this tick; don't draw it sweeping up from below.
+      const respawned = new Set(current.events.filter((e) => e.kind === 'respawn').map((e) => e.characterId));
       const seen = new Set<string>();
-      for (const { body, material } of allBodies(current)) {
+      for (const { body, material, characterId } of allBodies(current)) {
         seen.add(body.id);
-        const pose = interpolatePose(previousById.get(body.id), body, alpha);
+        const from = characterId !== undefined && respawned.has(characterId) ? undefined : previousById.get(body.id);
+        const pose = interpolatePose(from, body, alpha);
         const mesh = meshFor(body, material);
         mesh.position.set(pose.position.x, pose.position.y, pose.position.z);
         mesh.quaternion.set(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);

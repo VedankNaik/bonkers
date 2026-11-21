@@ -1,15 +1,17 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { buildArena } from './arena';
+import { buildArena, respawnPoint } from './arena';
 import { bodyPose } from './body-pose';
 import { CHARACTER_DENSITY, createCharacter, type Character } from './character';
 import type {
   CharacterId,
   InputsByCharacterId,
+  SimEvent,
   Simulation,
   SimulationConfig,
   Snapshot,
   TestBodySpec,
   Tuning,
+  Vec3,
 } from './types';
 
 export const TICK_RATE = 60;
@@ -23,6 +25,7 @@ const DEFAULT_TUNING: Tuning = {
   groundDrag: 4,
   uprightTorque: 400,
   uprightDamping: 40,
+  respawnDelay: 2,
 };
 
 let rapierReady: Promise<void> | undefined;
@@ -30,6 +33,17 @@ let rapierReady: Promise<void> | undefined;
 function initRapier(): Promise<void> {
   rapierReady ??= RAPIER.init();
   return rapierReady;
+}
+
+/** A Character in the Sandbox, plus what the sim tracks about it between ticks. */
+interface SandboxCharacter {
+  character: Character;
+  /** Where it respawns: always standing on the Arena. */
+  readonly respawnAt: Vec3;
+  /** Tick it was rung out on, while waiting to respawn. */
+  rungOutAtTick: number | undefined;
+  /** Whether last tick's input asked to respawn; a request acts only when first made. */
+  respawnRequestedLastTick: boolean;
 }
 
 interface TrackedBody {
@@ -59,9 +73,35 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
   });
 
   // Map iteration follows insertion order, so stepping order is reproducible.
-  const characters = new Map<CharacterId, Character>();
+  const characters = new Map<CharacterId, SandboxCharacter>();
   let tuning: Tuning = { ...DEFAULT_TUNING, ...config.tuning };
   let tick = 0;
+  let events: SimEvent[] = [];
+
+  function spawnCharacter(id: CharacterId, feet: Vec3): Character {
+    const character = createCharacter(world, id, feet);
+    character.applyMotorTuning(tuning);
+    return character;
+  }
+
+  /** Rebuild the Character standing at its respawn point, at rest. */
+  function respawn(id: CharacterId, entry: SandboxCharacter): void {
+    entry.character.destroy();
+    entry.character = spawnCharacter(id, entry.respawnAt);
+    entry.rungOutAtTick = undefined;
+    events.push({ kind: 'respawn', characterId: id });
+  }
+
+  function updateRingOut(id: CharacterId, entry: SandboxCharacter): void {
+    if (entry.rungOutAtTick === undefined) {
+      if (entry.character.pelvisHeight() < arena.killHeight) {
+        entry.rungOutAtTick = tick;
+        events.push({ kind: 'ringOut', characterId: id });
+      }
+    } else if ((tick - entry.rungOutAtTick) / TICK_RATE >= tuning.respawnDelay) {
+      respawn(id, entry);
+    }
+  }
 
   return {
     arena,
@@ -72,36 +112,46 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
 
     addCharacter(spec) {
       if (characters.has(spec.id)) throw new Error(`a Character with id ${spec.id} already exists`);
-      const character = createCharacter(world, spec.id, spec.position);
-      character.applyMotorTuning(tuning);
-      characters.set(spec.id, character);
+      characters.set(spec.id, {
+        character: spawnCharacter(spec.id, spec.position),
+        respawnAt: respawnPoint(spec.position),
+        rungOutAtTick: undefined,
+        respawnRequestedLastTick: false,
+      });
     },
 
     removeCharacter(id) {
-      const character = characters.get(id);
-      if (!character) throw new Error(`no Character with id ${id}`);
-      character.destroy();
+      const entry = characters.get(id);
+      if (!entry) throw new Error(`no Character with id ${id}`);
+      entry.character.destroy();
       characters.delete(id);
     },
 
     setTuning(changes) {
       tuning = { ...tuning, ...changes };
-      for (const character of characters.values()) character.applyMotorTuning(tuning);
+      for (const { character } of characters.values()) character.applyMotorTuning(tuning);
     },
 
-    // No Character acts on its input yet: every Character behaves as a Dummy.
-    step(_inputs: InputsByCharacterId): void {
-      for (const character of characters.values()) character.applyBalance(tuning, world.timestep);
+    // Characters act only on respawn requests so far; otherwise each behaves as a Dummy.
+    step(inputs: InputsByCharacterId): void {
+      events = [];
+      for (const [id, entry] of characters) {
+        const requested = inputs[id]?.respawn ?? false;
+        if (requested && !entry.respawnRequestedLastTick) respawn(id, entry);
+        entry.respawnRequestedLastTick = requested;
+      }
+      for (const { character } of characters.values()) character.applyBalance(tuning, world.timestep);
       world.step();
       tick++;
+      for (const [id, entry] of characters) updateRingOut(id, entry);
     },
 
     snapshot(): Snapshot {
       return {
         tick,
         bodies: bodies.map(({ spec, body }) => bodyPose(spec.id, { kind: 'sphere', radius: spec.radius }, body)),
-        characters: [...characters.values()].map((c) => c.snapshot()),
-        events: [],
+        characters: [...characters.values()].map(({ character }) => character.snapshot()),
+        events,
       };
     },
   };

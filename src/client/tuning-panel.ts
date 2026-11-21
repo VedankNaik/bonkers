@@ -24,6 +24,8 @@ const BALANCE_SLIDERS: readonly Slider[] = [
   ['uprightDamping', 'upright damping', 100],
 ];
 
+const SANDBOX_SLIDERS: readonly Slider[] = [['respawnDelay', 'respawn delay (s)', 10]];
+
 /**
  * Developer-only tuning panel, kept apart from any player-facing UI so it can
  * be hidden or removed later. Every change goes through the sim's tuning
@@ -44,6 +46,7 @@ export function createTuningPanel({ sim, addDummy, removeDummy, dummyCount }: Tu
   };
   addSliders(gui.addFolder('Joint motors'), MOTOR_SLIDERS);
   addSliders(gui.addFolder('Balance assist'), BALANCE_SLIDERS);
+  addSliders(gui.addFolder('Sandbox'), SANDBOX_SLIDERS);
 
   const dummies = gui.addFolder('Dummies');
   const actions = {
