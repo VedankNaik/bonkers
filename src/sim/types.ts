@@ -23,7 +23,7 @@ export interface InputCommand {
   /** World-space, camera-relative movement direction on the ground plane (length <= 1). */
   readonly move: Vec3;
   readonly jump: boolean;
-  /** Whether each Hand's button is held this tick. Tap vs hold is decided inside the sim. */
+  /** Whether each Hand's button is held this tick. Tap (Punch) vs hold (reach and Grab) is decided inside the sim. */
   readonly hands: Readonly<Record<HandSide, boolean>>;
   readonly aimPoint: Vec3;
   readonly raiseHands: boolean;
@@ -100,6 +100,17 @@ export interface Tuning {
   readonly reachForce: number;
   /** Strongest pull each Grab withstands before it slips off, in multiples of the Character's own weight. */
   readonly grabStrength: number;
+  /** Strongest force a Punch swings its Hand with, in multiples of the Character's own weight. */
+  readonly punchStrength: number;
+  /**
+   * Contact force on the head, in multiples of the Character's own weight, above which an
+   * impact counts as hard and fills the Stun meter (by how far, and for how long, it is exceeded).
+   */
+  readonly stunThreshold: number;
+  /** How fast the Stun meter drains while not Stunned (full meters per second). */
+  readonly stunDrain: number;
+  /** How long a Stun lasts once the meter fills (s). */
+  readonly stunDuration: number;
 }
 
 /** A capsule's axis is its local y axis; halfHeight excludes the end caps. */
@@ -139,17 +150,24 @@ export type GrabTarget =
  * What a Hand is doing.
  * - idle: its button is not held; the arm hangs in the standing pose.
  * - reaching: its button is held and it is extending toward the Aim point.
- * - grabbing: it touched something while reaching and is holding on.
+ * - grabbing: it touched something while reaching (held past a tap) and is holding on.
+ * - punching: its button was tapped (pressed and released quickly); it swings toward the
+ *   Aim point and never Grabs.
  */
 export type HandSnapshot =
   | { readonly state: 'idle' }
   | { readonly state: 'reaching' }
+  | { readonly state: 'punching' }
   | { readonly state: 'grabbing'; readonly grabbed: GrabTarget };
 
 export interface CharacterSnapshot {
   readonly id: CharacterId;
   readonly bodies: readonly BodyPartPose[];
   readonly hands: Readonly<Record<HandSide, HandSnapshot>>;
+  /** Stun meter: 0 empty, 1 full (which Stuns the Character). */
+  readonly stunMeter: number;
+  /** Stunned: limp, holding nothing and ignoring its input until the Stun duration is over. */
+  readonly stunned: boolean;
 }
 
 /**

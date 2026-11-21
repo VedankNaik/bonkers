@@ -2,26 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   createSimulation,
   NO_INPUT,
-  type HandSide,
   type InputCommand,
   type Simulation,
   type SimulationConfig,
   type Vec3,
 } from './index';
-import { handState, ONE_SECOND, partPose, stepFor, UPRIGHT_HEAD_HEIGHT } from './test-support';
-
-/** Holding the given Hands toward an Aim point. */
-function holding(aimPoint: Vec3, hands: readonly HandSide[]): InputCommand {
-  return { ...NO_INPUT, aimPoint, hands: { left: hands.includes('left'), right: hands.includes('right') } };
-}
+import { facingPair, handState, holding, ONE_SECOND, partPose, stepFor, UPRIGHT_HEAD_HEIGHT } from './test-support';
 
 /** A grabber at the Arena's centre facing +z, with a Dummy standing just in front of it. */
-async function grabberFacingDummy() {
-  const sim = await createSimulation();
-  sim.addCharacter({ id: 'grabber', position: { x: 0, y: 0, z: 0 } });
-  sim.addCharacter({ id: 'dummy', position: { x: 0, y: 0, z: 0.9 } });
-  stepFor(sim, ONE_SECOND / 2);
-  return sim;
+function grabberFacingDummy() {
+  return facingPair('grabber', 'dummy', 0.9);
 }
 
 const DUMMY_CHEST: Vec3 = { x: 0, y: 1.4, z: 0.9 };

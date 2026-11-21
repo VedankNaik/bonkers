@@ -41,6 +41,13 @@ const STEPPING_SLIDERS: readonly Slider[] = [
 const HAND_SLIDERS: readonly Slider[] = [
   ['reachForce', 'reach force (× weight)', 3],
   ['grabStrength', 'grab strength (× weight)', 6],
+  ['punchStrength', 'punch strength (× weight)', 10],
+];
+
+const STUN_SLIDERS: readonly Slider[] = [
+  ['stunThreshold', 'threshold (× weight)', 5],
+  ['stunDrain', 'drain (per s)', 1],
+  ['stunDuration', 'duration (s)', 10],
 ];
 
 const SANDBOX_SLIDERS: readonly Slider[] = [['respawnDelay', 'respawn delay (s)', 10]];
@@ -68,6 +75,7 @@ export function createTuningPanel({ sim, addDummy, removeDummy, dummyCount }: Tu
   addSliders(gui.addFolder('Movement'), MOVEMENT_SLIDERS);
   addSliders(gui.addFolder('Stepping'), STEPPING_SLIDERS);
   addSliders(gui.addFolder('Hands'), HAND_SLIDERS);
+  addSliders(gui.addFolder('Stun'), STUN_SLIDERS);
   addSliders(gui.addFolder('Sandbox'), SANDBOX_SLIDERS);
 
   const dummies = gui.addFolder('Dummies');

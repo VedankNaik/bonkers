@@ -1,5 +1,15 @@
 // Helpers shared by the sim's tests. They drive the sim only through its public interface.
-import { TICK_RATE, type BodyPartName, type HandSide, type InputsByCharacterId, type Simulation } from './index';
+import {
+  createSimulation,
+  NO_INPUT,
+  TICK_RATE,
+  type BodyPartName,
+  type HandSide,
+  type InputCommand,
+  type InputsByCharacterId,
+  type Simulation,
+  type Vec3,
+} from './index';
 
 export const ONE_SECOND = TICK_RATE;
 
@@ -37,9 +47,37 @@ export function worstPostureOver(sim: Simulation, characterId: string, ticks: nu
   return { lowestHead, leastUpright };
 }
 
-/** What one of a Character's Hands is doing. */
-export function handState(sim: Simulation, characterId: string, side: HandSide) {
+/** A Character's current snapshot. */
+function characterOf(sim: Simulation, characterId: string) {
   const character = sim.snapshot().characters.find((c) => c.id === characterId);
   if (!character) throw new Error(`no ${characterId} in snapshot`);
-  return character.hands[side];
+  return character;
+}
+
+/** What one of a Character's Hands is doing. */
+export function handState(sim: Simulation, characterId: string, side: HandSide) {
+  return characterOf(sim, characterId).hands[side];
+}
+
+/** Input holding the given Hands' buttons (none by default) with the Aim point at `aimPoint`. */
+export function holding(aimPoint: Vec3, hands: readonly HandSide[]): InputCommand {
+  return { ...NO_INPUT, aimPoint, hands: { left: hands.includes('left'), right: hands.includes('right') } };
+}
+
+/**
+ * A fresh Sandbox with two Characters settled on their feet: `first` at the Arena's centre,
+ * facing +z, and `second` standing `gap` metres in front of it.
+ */
+export async function facingPair(first: string, second: string, gap: number): Promise<Simulation> {
+  const sim = await createSimulation();
+  sim.addCharacter({ id: first, position: { x: 0, y: 0, z: 0 } });
+  sim.addCharacter({ id: second, position: { x: 0, y: 0, z: gap } });
+  stepFor(sim, ONE_SECOND / 2);
+  return sim;
+}
+
+/** A Character's Stun meter (0 empty, 1 full) and whether it is Stunned. */
+export function stunOf(sim: Simulation, characterId: string) {
+  const { stunMeter, stunned } = characterOf(sim, characterId);
+  return { meter: stunMeter, stunned };
 }

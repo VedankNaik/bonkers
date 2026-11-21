@@ -40,6 +40,10 @@ const DEFAULT_TUNING: Tuning = {
   respawnDelay: 2,
   reachForce: 0.75,
   grabStrength: 2,
+  punchStrength: 4,
+  stunThreshold: 1,
+  stunDrain: 0.15,
+  stunDuration: 3,
 };
 
 let rapierReady: Promise<void> | undefined;
@@ -71,6 +75,8 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
 
   const world = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
   world.timestep = 1 / TICK_RATE;
+  // Collects the contact forces on Characters' heads each step, for their Stun meters.
+  const physicsEvents = new RAPIER.EventQueue(true);
 
   const grabTargets = createGrabTargets();
   const arena = buildArena();
@@ -178,7 +184,14 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
         entry.respawnRequestedLastTick = requested;
       }
       for (const { id, character } of characters.values()) character.drive(inputs[id] ?? NO_INPUT, tuning, world.timestep);
-      world.step();
+      world.step(physicsEvents);
+      physicsEvents.drainContactForceEvents((contact) => {
+        const [a, b, force] = [contact.collider1(), contact.collider2(), contact.totalForceMagnitude()];
+        for (const { character } of characters.values()) {
+          if (character.headCollider === a) character.feelHeadImpact(b, force, tuning, world.timestep);
+          else if (character.headCollider === b) character.feelHeadImpact(a, force, tuning, world.timestep);
+        }
+      });
       tick++;
       for (const entry of characters.values()) updateRingOut(entry);
     },

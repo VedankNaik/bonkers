@@ -5,15 +5,19 @@ import type { CharacterId, GrabTarget, HandSnapshot, Tuning, Vec3 } from './type
 import { add, clampLength, isFiniteVec, length, localPoint, scale, sub, worldPoint } from './vec';
 
 /**
- * One Hand (GLOSSARY): the end of a Character's forearm. Held, the arm goes slack and a
- * muscle force pulls the Hand toward the Aim point, pushing back on the torso at the
- * shoulder. Touching a Character or the Arena while reaching, it Grabs: a temporary
- * physical joint that slips off if pulled harder than the Grab strength. Released, the
- * joint goes and the arm returns to the standing pose.
+ * One Hand (GLOSSARY): the end of a Character's forearm.
  *
- * Because the muscle force is internal (Hand and torso pushed equally and oppositely),
- * reaching never moves the Character by itself; pulling on something it has Grabbed does.
- * That is all a throw (swing, then let go) or a pull-up (Grab the lip, pull down) needs.
+ * Held, the arm goes slack and a muscle force pulls the Hand toward the Aim point, pushing
+ * back on the torso at the shoulder. Held past a tap and touching a Character or the Arena,
+ * it Grabs: a temporary physical joint that slips off if pulled harder than the Grab
+ * strength. Released, the joint goes and the arm returns to the standing pose.
+ *
+ * Tapped (released within the tap time), it Punches instead: for a moment a much stronger
+ * muscle swings the Hand out to full reach toward the Aim point. A Punch never Grabs.
+ *
+ * The muscle is internal (Hand and torso pushed equally and oppositely), so reaching and
+ * Punching never move the Character by themselves; pulling on something it has Grabbed
+ * does. That is all a throw (swing, then let go) or a pull-up (Grab the lip, pull down) needs.
  */
 
 /** How far the Hand reaches from the shoulder: about the arm's straightened length (m). */
@@ -22,7 +26,15 @@ const ARM_REACH = 0.85;
 const REACH_STIFFNESS = 300;
 /** Damping of the Hand's movement relative to the torso while reaching (1/s). */
 const REACH_DAMPING = 30;
-/** Joint damping left in a slack (reaching or grabbing) arm, so it doesn't flail (1/s). */
+/** A press released within this long (s) is a tap, so a Punch; held longer, the Hand may Grab. */
+const TAP_TIME = 0.2;
+/** How long a Punch swings for after the tap (s). */
+const PUNCH_TIME = 0.25;
+/** Stiffness of the muscle swinging a Punch out to full reach, for the arm's own mass (1/s^2). */
+const PUNCH_STIFFNESS = 1200;
+/** Damping of the Hand's movement relative to the torso while Punching (1/s). */
+const PUNCH_DAMPING = 20;
+/** Joint damping left in a slack (reaching, grabbing or punching) arm, so it doesn't flail (1/s). */
 const SLACK_ARM_DAMPING = 5;
 /** Contacts closer than this (m) count as the Hand touching something. */
 const TOUCH_DISTANCE = 0.02;
@@ -52,7 +64,7 @@ export interface HandParts {
   readonly shoulderOnTorso: Vec3;
   /** The Hand's position in the forearm's local frame: its far end. */
   readonly handOnForearm: Vec3;
-  /** The whole Character's weight (N): reach and Grab forces are multiples of it. */
+  /** The whole Character's weight (N): reach, Punch and Grab forces are multiples of it. */
   readonly characterWeight: number;
   readonly grabTargets: GrabTargets;
   /** The Character's own colliders, which its Hands never grab. */
@@ -60,15 +72,29 @@ export interface HandParts {
 }
 
 export interface Hand {
-  /** Reach, Grab or let go for one tick, for dt seconds; call before the world steps. */
+  /** Reach, Grab, Punch or let go for one tick, for dt seconds; call before the world steps. */
   drive(held: boolean, aimPoint: Vec3, tuning: Tuning, dt: number): void;
   /** Whether the Character may push off the Arena this Hand has Grabbed: once per Grab. */
   canPushOffArena(): boolean;
   /** Use up this Grab's push off the Arena. */
   pushOffArena(): void;
+  /** Let go of everything at once (the Character is Stunned): any Grab, reach or Punch ends. */
+  letGo(): void;
   /** End this Hand's Grab if it has the given Character (e.g. before that Character is destroyed). */
   releaseIfGrabbing(characterId: CharacterId): void;
   snapshot(): HandSnapshot;
+}
+
+/** How the arm's muscle drives the Hand toward the Aim point. */
+interface Muscle {
+  /** 1/s^2, for the arm's own mass. */
+  readonly stiffness: number;
+  /** 1/s, of the Hand's movement relative to the torso. */
+  readonly damping: number;
+  /** Strongest force it pulls with (N). */
+  readonly maxForce: number;
+  /** Whether it drives the Hand out to full reach even when the Aim point is nearer. */
+  readonly fullReach: boolean;
 }
 
 interface Grab {
@@ -85,6 +111,12 @@ export function createHand(parts: HandParts): Hand {
   const { world, torso, upperArm, forearm, forearmCollider, shoulder, elbow, grabTargets } = parts;
   const armMass = upperArm.mass() + forearm.mass();
   let held = false;
+  /** How long the button has been held this press (s); 0 while released. */
+  let heldFor = 0;
+  /** How much longer the current Punch swings for (s); 0 when not Punching. */
+  let punchLeft = 0;
+  /** After letting go of everything, a button still held counts for nothing until it is released. */
+  let ignoringUntilReleased = false;
   let grab: Grab | undefined;
 
   function release(): void {
@@ -93,24 +125,37 @@ export function createHand(parts: HandParts): Hand {
     grab = undefined;
   }
 
-  /** Slack while in use, so the reach can move the arm; the standing pose otherwise. */
+  /** Slack while in use, so the muscle can move the arm; the standing pose otherwise. */
   function configureArm(tuning: Tuning): void {
-    const [stiffness, damping] = held ? [0, SLACK_ARM_DAMPING] : [tuning.motorStiffness, tuning.motorDamping];
+    const inUse = held || punchLeft > 0;
+    const [stiffness, damping] = inUse ? [0, SLACK_ARM_DAMPING] : [tuning.motorStiffness, tuning.motorDamping];
     for (const joint of [shoulder, elbow]) {
       for (const axis of ANGULAR_AXES) joint.configureMotorPosition(axis, 0, stiffness, damping);
     }
   }
 
+  function reachingMuscle(tuning: Tuning): Muscle {
+    const maxForce = tuning.reachForce * parts.characterWeight;
+    return { stiffness: REACH_STIFFNESS, damping: REACH_DAMPING, maxForce, fullReach: false };
+  }
+
+  function punchingMuscle(tuning: Tuning): Muscle {
+    const maxForce = tuning.punchStrength * parts.characterWeight;
+    return { stiffness: PUNCH_STIFFNESS, damping: PUNCH_DAMPING, maxForce, fullReach: true };
+  }
+
   /** Muscle force pulling the Hand toward the Aim point (within arm's reach), and back on the torso. */
-  function reach(aimPoint: Vec3, tuning: Tuning, dt: number): void {
+  function pull(aimPoint: Vec3, muscle: Muscle, dt: number): void {
     // Input is never trusted to be well-formed; a broken Aim point would poison the physics world.
     if (!isFiniteVec(aimPoint)) return;
     const shoulderAt = worldPoint(torso, parts.shoulderOnTorso);
-    const reachPoint = add(shoulderAt, clampLength(sub(aimPoint, shoulderAt), ARM_REACH));
+    const toAim = sub(aimPoint, shoulderAt);
+    const toAimLength = length(toAim);
+    const reachOffset = muscle.fullReach && toAimLength > 0 ? scale(toAim, ARM_REACH / toAimLength) : clampLength(toAim, ARM_REACH);
     const handAt = worldPoint(forearm, parts.handOnForearm);
     const relativeVelocity = sub(forearm.linvel(), torso.linvel());
-    const acceleration = sub(scale(sub(reachPoint, handAt), REACH_STIFFNESS), scale(relativeVelocity, REACH_DAMPING));
-    const force = clampLength(scale(acceleration, armMass), tuning.reachForce * parts.characterWeight);
+    const acceleration = sub(scale(sub(add(shoulderAt, reachOffset), handAt), muscle.stiffness), scale(relativeVelocity, muscle.damping));
+    const force = clampLength(scale(acceleration, armMass), muscle.maxForce);
     forearm.applyImpulseAtPoint(scale(force, dt), handAt, true);
     torso.applyImpulseAtPoint(scale(force, -dt), shoulderAt, true);
   }
@@ -164,24 +209,40 @@ export function createHand(parts: HandParts): Hand {
     return length(sub(handAt, worldPoint(current.other, current.anchorOnOther))) > GRAB_SLIP_DISTANCE;
   }
 
+  /** Released this tick: a tap starts a Punch; a Punch already under way swings on. */
+  function driveReleased(aimPoint: Vec3, tuning: Tuning, dt: number): void {
+    release();
+    if (heldFor > 0 && heldFor <= TAP_TIME) punchLeft = PUNCH_TIME;
+    heldFor = 0;
+    configureArm(tuning);
+    if (punchLeft <= 0) return;
+    pull(aimPoint, punchingMuscle(tuning), dt);
+    punchLeft = Math.max(0, punchLeft - dt);
+  }
+
   return {
     drive(isHeld, aimPoint, tuning, dt) {
-      held = isHeld;
-      configureArm(tuning);
+      if (ignoringUntilReleased && !isHeld) ignoringUntilReleased = false;
+      held = isHeld && !ignoringUntilReleased;
       if (!held) {
-        release();
+        driveReleased(aimPoint, tuning, dt);
         return;
       }
+      // A new press ends any Punch still swinging.
+      punchLeft = 0;
+      heldFor += dt;
+      configureArm(tuning);
       if (grab && slipped(grab)) {
         // Slipped off: reach on, but don't snatch the same spot back this tick.
         release();
       } else if (grab) {
         applyGrabStrength(tuning);
-      } else {
+      } else if (heldFor > TAP_TIME) {
+        // Within the tap time this press may yet be a Punch, which never Grabs.
         const touched = touching();
         if (touched) startGrab(touched.collider, touched.target, tuning);
       }
-      reach(aimPoint, tuning, dt);
+      pull(aimPoint, reachingMuscle(tuning), dt);
     },
 
     canPushOffArena() {
@@ -192,13 +253,22 @@ export function createHand(parts: HandParts): Hand {
       if (grab) grab.pushedOff = true;
     },
 
+    letGo() {
+      release();
+      ignoringUntilReleased = true;
+      held = false;
+      heldFor = 0;
+      punchLeft = 0;
+    },
+
     releaseIfGrabbing(characterId) {
       if (grab?.target.kind === 'character' && grab.target.characterId === characterId) release();
     },
 
     snapshot() {
       if (grab) return { state: 'grabbing', grabbed: grab.target };
-      return held ? { state: 'reaching' } : { state: 'idle' };
+      if (held) return { state: 'reaching' };
+      return punchLeft > 0 ? { state: 'punching' } : { state: 'idle' };
     },
   };
 }

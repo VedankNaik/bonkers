@@ -82,6 +82,13 @@ export const CHARACTER_DENSITY = 400;
 const FRICTION = 0.8;
 /** How far above standing height the pelvis may be with the feet still on the ground (to jump or walk). */
 const FEET_DOWN_MARGIN = 0.15;
+/**
+ * How much hard head impact fills the Stun meter from empty: the impulse above the Stun
+ * threshold, per newton of the Character's weight (s).
+ */
+const STUN_METER_CAPACITY = 0.05;
+/** Joint damping left in a Stunned Character's limp body, so it doesn't flail (1/s). */
+const LIMP_DAMPING = 2;
 /** Movement inputs shorter than this count as standing still. */
 const MOVE_DEADZONE = 0.05;
 
@@ -93,6 +100,14 @@ export interface Character {
    * stepping drives) and the arms (which their Hands drive).
    */
   applyMotorTuning(tuning: Tuning): void;
+  /** Handle of the head's collider, whose contact forces the simulation passes to feelHeadImpact. */
+  readonly headCollider: number;
+  /**
+   * Feel a contact force (N) on the head from another collider over the last step of dt
+   * seconds: a hard one, from anything but its own body, fills the Stun meter. A full meter
+   * Stuns it: it lets go of everything and goes limp for the Stun duration.
+   */
+  feelHeadImpact(otherCollider: number, force: number, tuning: Tuning, dt: number): void;
   /** End any Grab either Hand has on the given Character (e.g. before that Character is destroyed). */
   releaseGrabsOn(characterId: CharacterId): void;
   /** Pelvis centre: where the body is, for Ring-out and respawn spacing. */
@@ -106,6 +121,10 @@ type LegName = 'leftLeg' | 'rightLeg';
 
 function isLeg(part: BodyPartName): part is LegName {
   return part === 'leftLeg' || part === 'rightLeg';
+}
+
+function isForearm(part: BodyPartName): boolean {
+  return HAND_SIDES.some((side) => ARM_PARTS[side].forearm === part);
 }
 
 function isArm(part: BodyPartName): boolean {
@@ -140,10 +159,15 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
   for (const name of PART_NAMES) {
     const { shape, center } = PARTS[name];
     const body = world.createRigidBody(
-      RAPIER.RigidBodyDesc.dynamic().setTranslation(feet.x + center.x, feet.y + SPAWN_LIFT + center.y, feet.z + center.z),
+      RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(feet.x + center.x, feet.y + SPAWN_LIFT + center.y, feet.z + center.z)
+        // A Punching Hand can move further than its own width in one tick; don't let it pass through a head.
+        .setCcdEnabled(isForearm(name)),
     );
     const desc =
       shape.kind === 'sphere' ? RAPIER.ColliderDesc.ball(shape.radius) : RAPIER.ColliderDesc.capsule(shape.halfHeight, shape.radius);
+    // The head reports its contact forces, so hard impacts can fill the Stun meter.
+    if (name === 'head') desc.setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(0);
     const collider = world.createCollider(desc.setDensity(CHARACTER_DENSITY).setFriction(FRICTION), body);
     ownColliders.add(collider.handle);
     grabTargets.add(collider, { kind: 'character', characterId: id, part: name });
@@ -177,6 +201,7 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
   const torso = body('torso');
   let totalMass = 0;
   for (const b of bodies.values()) totalMass += b.mass();
+  const weight = totalMass * Math.abs(world.gravity.y);
 
   const ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
   const isOwnCollider = (collider: RAPIER.Collider) => ownColliders.has(collider.handle);
@@ -199,7 +224,7 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
       elbow: jointTo(forearm),
       shoulderOnTorso: sub(shoulderAnchor, PARTS.torso.center),
       handOnForearm: { x: 0, y: -forearmShape.halfHeight, z: 0 },
-      characterWeight: totalMass * Math.abs(world.gravity.y),
+      characterWeight: weight,
       grabTargets,
       isOwnCollider,
     });
@@ -215,6 +240,12 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
   let jumpHeldLastTick = true;
   /** Where the legs are in their stepping cycle (radians); 0 is legs together. */
   let stridePhase = 0;
+  /** Stun meter: 0 empty, 1 full. */
+  let stunMeter = 0;
+  /** How much longer the Stun lasts (s); 0 when not Stunned. */
+  let stunLeft = 0;
+  const headCollider = colliders.get('head')?.handle;
+  if (headCollider === undefined) throw new Error(`Character ${id} has no head`);
 
   /** Height of the pelvis above the ground under it, or undefined if the ground is out of the legs' reach. */
   function pelvisHeight(): number | undefined {
@@ -326,28 +357,73 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
     for (const b of bodies.values()) b.applyImpulse({ x: 0, y: b.mass() * tuning.jumpSpeed, z: 0 }, true);
   }
 
+  /** Balance assist, stepping, jumping, turning and the Hands, for one tick of input. */
+  function driveBody(input: InputCommand, tuning: Tuning, dt: number): void {
+    const move = groundMove(input.move);
+    const speed = Math.hypot(move.x, move.z);
+    if (speed > MOVE_DEADZONE) heading = Math.atan2(move.x, move.z);
+    driveLegs(speed, tuning, dt);
+    applyPelvisAssist(move, tuning, dt);
+    jump(input.jump, tuning);
+    applyTurnTorque(pelvis, tuning, dt);
+    applyTurnTorque(torso, tuning, dt);
+    applyUprightTorque(torso, tuning, dt);
+    applyUprightTorque(pelvis, tuning, dt);
+    for (const side of HAND_SIDES) hands[side].drive(input.hands[side], input.aimPoint, tuning, dt);
+  }
+
+  /** Motor stiffness and damping for every joint but the hips' swing axis (stepping's) and the arms (the Hands'). */
+  function setJointMotors(tuning: Tuning): void {
+    for (const [part, joint] of joints) {
+      for (const axis of ANGULAR_AXES) {
+        if (isArm(part) || (isLeg(part) && axis === RAPIER.JointAxis.AngX)) continue;
+        joint.configureMotorPosition(axis, 0, tuning.motorStiffness, tuning.motorDamping);
+      }
+    }
+  }
+
+  /**
+   * Stunned (ADR 0001): every joint motor off and nothing driven, so no balance assist either;
+   * the body goes limp and the Hands let go. Jump and Hand buttons still held when it recovers
+   * must be pressed afresh to act.
+   */
+  function goLimp(): void {
+    for (const side of HAND_SIDES) hands[side].letGo();
+    for (const joint of joints.values()) {
+      for (const axis of ANGULAR_AXES) joint.configureMotorPosition(axis, 0, 0, LIMP_DAMPING);
+    }
+    jumpHeldLastTick = true;
+  }
+
   return {
+    headCollider,
+
     drive(input, tuning, dt) {
-      const move = groundMove(input.move);
-      const speed = Math.hypot(move.x, move.z);
-      if (speed > MOVE_DEADZONE) heading = Math.atan2(move.x, move.z);
-      driveLegs(speed, tuning, dt);
-      applyPelvisAssist(move, tuning, dt);
-      jump(input.jump, tuning);
-      applyTurnTorque(pelvis, tuning, dt);
-      applyTurnTorque(torso, tuning, dt);
-      applyUprightTorque(torso, tuning, dt);
-      applyUprightTorque(pelvis, tuning, dt);
-      for (const side of HAND_SIDES) hands[side].drive(input.hands[side], input.aimPoint, tuning, dt);
+      if (stunLeft > 0) {
+        stunLeft = Math.max(0, stunLeft - dt);
+        // Limp: no balance assist, no stepping, no input.
+        if (stunLeft > 0) return;
+        // Recovered: motors and balance assist back on, so it stands back up.
+        stunMeter = 0;
+        setJointMotors(tuning);
+      }
+      stunMeter = Math.max(0, stunMeter - tuning.stunDrain * dt);
+      driveBody(input, tuning, dt);
     },
 
     applyMotorTuning(tuning) {
-      for (const [part, joint] of joints) {
-        for (const axis of ANGULAR_AXES) {
-          if (isArm(part) || (isLeg(part) && axis === RAPIER.JointAxis.AngX)) continue;
-          joint.configureMotorPosition(axis, 0, tuning.motorStiffness, tuning.motorDamping);
-        }
-      }
+      // A Stunned Character stays limp; it takes the current Tuning when it recovers.
+      if (stunLeft === 0) setJointMotors(tuning);
+    },
+
+    feelHeadImpact(otherCollider, force, tuning, dt) {
+      if (stunLeft > 0 || ownColliders.has(otherCollider)) return;
+      const excess = force - tuning.stunThreshold * weight;
+      if (excess <= 0) return;
+      stunMeter = Math.min(1, stunMeter + (excess * dt) / (weight * STUN_METER_CAPACITY));
+      if (stunMeter < 1) return;
+      stunLeft = tuning.stunDuration;
+      goLimp();
     },
 
     releaseGrabsOn(characterId) {
@@ -364,7 +440,13 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
         ...bodyPose(`${id}/${part}`, PARTS[part].shape, body(part)),
         part,
       }));
-      return { id, bodies: poses, hands: { left: hands.left.snapshot(), right: hands.right.snapshot() } };
+      return {
+        id,
+        bodies: poses,
+        hands: { left: hands.left.snapshot(), right: hands.right.snapshot() },
+        stunMeter,
+        stunned: stunLeft > 0,
+      };
     },
 
     destroy() {
