@@ -12,6 +12,10 @@ const COLORS = {
   testBody: 0x81b29a,
   player: 0xf4a259,
   dummy: 0x9b8fd4,
+  /** A Stunned Character, limp: washed-out grey, whoever it is. */
+  stunned: 0xb8b8b8,
+  /** The visor on the front of every Character's head, showing which way it faces. */
+  visor: 0x1d2b3a,
 };
 
 /** The camera's vertical field of view (degrees), in windows at least as wide as tall. */
@@ -100,16 +104,28 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
     testBody: new THREE.MeshLambertMaterial({ color: COLORS.testBody }),
     player: new THREE.MeshLambertMaterial({ color: COLORS.player }),
     dummy: new THREE.MeshLambertMaterial({ color: COLORS.dummy }),
+    stunned: new THREE.MeshLambertMaterial({ color: COLORS.stunned }),
+    visor: new THREE.MeshLambertMaterial({ color: COLORS.visor }),
   };
 
-  function meshFor(body: BodyPose, material: THREE.Material): THREE.Mesh {
+  /** A dark visor across the front (local +z) of a head, so you can see which way a Character faces. */
+  function addVisor(head: THREE.Mesh, radius: number): void {
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(radius * 1.3, radius * 0.4, radius * 0.5), materials.visor);
+    visor.position.set(0, radius * 0.15, radius * 0.75);
+    head.add(visor);
+  }
+
+  function meshFor(body: BodyPose, material: THREE.Material, part: BodyPartName | undefined): THREE.Mesh {
     let mesh = bodyMeshes.get(body.id);
     if (!mesh) {
       mesh = new THREE.Mesh(geometryFor(body.shape), material);
       mesh.castShadow = true;
+      if (part === 'head') addVisor(mesh, body.shape.radius);
       scene.add(mesh);
       bodyMeshes.set(body.id, mesh);
     }
+    // A Character's colour changes as it is Stunned and recovers.
+    mesh.material = material;
     return mesh;
   }
 
@@ -134,7 +150,7 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
   function allBodies(snapshot: Snapshot): DrawnBody[] {
     const bodies: DrawnBody[] = snapshot.bodies.map((body) => ({ body, material: materials.testBody }));
     for (const character of snapshot.characters) {
-      const material = character.id === playerCharacterId ? materials.player : materials.dummy;
+      const material = character.stunned ? materials.stunned : character.id === playerCharacterId ? materials.player : materials.dummy;
       for (const body of character.bodies) bodies.push({ body, material, characterId: character.id, part: body.part });
     }
     return bodies;
@@ -161,7 +177,7 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
         seen.add(body.id);
         const from = characterId !== undefined && respawned.has(characterId) ? undefined : previousById.get(body.id);
         const pose = interpolatePose(from, body, alpha);
-        const mesh = meshFor(body, material);
+        const mesh = meshFor(body, material, part);
         mesh.position.set(pose.position.x, pose.position.y, pose.position.z);
         mesh.quaternion.set(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);
         if (characterId === playerCharacterId && part === 'torso') playerTorso = pose;
@@ -171,7 +187,10 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
       for (const [id, mesh] of bodyMeshes) {
         if (seen.has(id)) continue;
         scene.remove(mesh);
-        mesh.geometry.dispose();
+        // The mesh's own geometry and any child's (a head's visor).
+        mesh.traverse((part) => {
+          if (part instanceof THREE.Mesh) part.geometry.dispose();
+        });
         bodyMeshes.delete(id);
       }
       renderer.render(scene, camera);

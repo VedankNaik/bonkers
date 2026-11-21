@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { Arena, BodyPose, Vec3 } from '../sim';
+import type { AimWorld } from './aim-ray';
 import { inputCommandFor, NO_CONTROLS, type ArenaCameraView, type CameraView, type Controls, type OrbitCameraPose } from './camera-input';
 
 const CHARACTER_CHEST = { x: 2, y: 1.5, z: -3 };
+/** Nothing to hit: the Orbit camera's screen-centre ray only meets the world when something is there. */
+const EMPTY_WORLD: AimWorld = { arena: { boxes: [], killHeight: -15 }, bodies: [] };
 
-function orbit(pose: Partial<OrbitCameraPose> = {}): CameraView {
-  return { mode: 'orbit', pose: { target: CHARACTER_CHEST, yaw: 0, pitch: 0, distance: 5, ...pose } };
+function orbit(pose: Partial<OrbitCameraPose> = {}, world: AimWorld = EMPTY_WORLD): CameraView {
+  return { mode: 'orbit', pose: { target: CHARACTER_CHEST, yaw: 0, pitch: 0, distance: 5, ...pose }, world };
 }
 
 function holding(keys: Partial<Controls>): Controls {
@@ -58,6 +61,22 @@ describe('Orbit camera input', () => {
     expect(aimPoint.x).toBeCloseTo(CHARACTER_CHEST.x);
     expect(aimPoint.y).toBeCloseTo(CHARACTER_CHEST.y);
     expect(aimPoint.z).toBeGreaterThan(CHARACTER_CHEST.z + 0.5);
+  });
+
+  it('the Aim point is where the screen-centre ray meets the world: a head under the crosshair is aimed at', () => {
+    const head: BodyPose = {
+      id: 'dummy/head',
+      shape: { kind: 'sphere', radius: 0.17 },
+      position: { x: CHARACTER_CHEST.x, y: CHARACTER_CHEST.y, z: CHARACTER_CHEST.z + 2 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+    };
+
+    const { aimPoint } = inputCommandFor(orbit({ yaw: 0, pitch: 0 }, { ...EMPTY_WORLD, bodies: [head] }), NO_CONTROLS);
+
+    // On the near side of the head, straight ahead.
+    expect(aimPoint.x).toBeCloseTo(head.position.x);
+    expect(aimPoint.y).toBeCloseTo(head.position.y);
+    expect(aimPoint.z).toBeCloseTo(head.position.z - 0.17);
   });
 
   it('looking up raises the Aim point, looking down lowers it', () => {
@@ -168,10 +187,10 @@ describe('Arena camera input', () => {
     expect(inputCommandFor(camera, NO_CONTROLS).raiseHands).toBe(false);
   });
 
-  it('asks the Character to face the Aim point while the cursor is over the view; the Orbit camera never does', () => {
+  it('asks the Character to face the Aim point once the cursor has been over the view; the Orbit camera always does', () => {
     const overTheView = arenaLookingAt({ x: 3, y: 0, z: 2 });
     expect(inputCommandFor(overTheView, NO_CONTROLS).faceAimPoint).toBe(true);
     expect(inputCommandFor({ ...overTheView, cursorRay: undefined }, NO_CONTROLS).faceAimPoint).toBe(false);
-    expect(inputCommandFor(orbit(), NO_CONTROLS).faceAimPoint).toBe(false);
+    expect(inputCommandFor(orbit(), NO_CONTROLS).faceAimPoint).toBe(true);
   });
 });

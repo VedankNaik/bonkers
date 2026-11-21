@@ -32,7 +32,7 @@ function playerTorso(snapshot: Snapshot) {
   return snapshot.characters.find((c) => c.id === PLAYER_ID)?.bodies.find((b) => b.part === 'torso');
 }
 
-/** What the Arena camera's cursor ray can land on: the Arena and every body but the player's own. */
+/** What a camera's aiming ray can land on: the Arena and every body but the player's own. */
 function aimWorld(snapshot: Snapshot, arena: AimWorld['arena']): AimWorld {
   const others = snapshot.characters.filter((c) => c.id !== PLAYER_ID).flatMap((c) => c.bodies);
   return { arena, bodies: [...snapshot.bodies, ...others] };
@@ -75,6 +75,8 @@ async function main(): Promise<void> {
   const view = createSceneView(document.body, sim.arena, { playerCharacterId: PLAYER_ID });
   createTuningPanel({ sim, addDummy, removeDummy, dummyCount: () => dummyIds.length });
   const hint = document.getElementById('hint');
+  // The Orbit camera's Aim point is under the screen centre: mark it while looking around.
+  const crosshair = document.getElementById('crosshair');
   const cameraMode = createCameraModeSwitch(window, showMode);
   const orbitCamera = createOrbitCamera(view.canvas, () => showMode(cameraMode.mode));
 
@@ -85,9 +87,9 @@ async function main(): Promise<void> {
 
   const modes: Readonly<Record<CameraMode, CameraModeBehaviour>> = {
     orbit: {
-      hint: 'Click to look around · WASD move · Space jump · Left/right mouse: tap to Punch, hold to Grab · R respawn · C Arena camera · Esc frees the mouse',
+      hint: 'Click to look around and aim with the crosshair · WASD move · Space jump · Left/right mouse: tap to Punch, hold to Grab · R respawn · C Arena camera · Esc frees the mouse',
       locksPointer: true,
-      view: (torso) => ({ mode: 'orbit', pose: orbitCamera.poseAround(torso) }),
+      view: (torso) => ({ mode: 'orbit', pose: orbitCamera.poseAround(torso), world: aimWorld(current, sim.arena) }),
       placement: (torso) => (torso ? orbitCameraPlacement(orbitCamera.poseAround(torso)) : undefined),
     },
     arena: {
@@ -104,13 +106,18 @@ async function main(): Promise<void> {
   };
   const pointerLocked = () => document.pointerLockElement === view.canvas;
 
-  /** Show the mode's hint (hidden while the pointer is locked) and switch the Orbit camera's mouse look on or off. */
+  /**
+   * Switch the Orbit camera's mouse look on or off, and show the mode's hint (while the pointer
+   * is free) or the crosshair (while it is locked).
+   */
   function showMode(mode: CameraMode): void {
     const behaviour = modes[mode];
     orbitCamera.setActive(behaviour.locksPointer);
+    const lookingAround = behaviour.locksPointer && pointerLocked();
+    crosshair?.toggleAttribute('hidden', !lookingAround);
     if (!hint) return;
     hint.textContent = behaviour.hint;
-    hint.toggleAttribute('hidden', behaviour.locksPointer && pointerLocked());
+    hint.toggleAttribute('hidden', lookingAround);
   }
   showMode(cameraMode.mode);
 

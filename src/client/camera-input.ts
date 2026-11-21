@@ -33,7 +33,14 @@ export interface ArenaCameraView {
   readonly world: AimWorld;
 }
 
-export type CameraView = { readonly mode: 'orbit'; readonly pose: OrbitCameraPose } | ArenaCameraView;
+/** The Orbit camera, with what its screen-centre ray can land on. */
+export interface OrbitCameraView {
+  readonly mode: 'orbit';
+  readonly pose: OrbitCameraPose;
+  readonly world: AimWorld;
+}
+
+export type CameraView = OrbitCameraView | ArenaCameraView;
 
 /** What the player is holding this tick, in camera terms. */
 export interface Controls {
@@ -62,8 +69,6 @@ export const NO_CONTROLS: Controls = {
   raiseHands: false,
 };
 
-/** How far past the orbit target, along the screen-centre ray, the Aim point lies. */
-const AIM_REACH = 1.5;
 /** Shortest the Orbit camera gets when pulled in to stay above the floor. */
 const MIN_CAMERA_DISTANCE = 1;
 /** Lowest the Orbit camera goes, relative to its target (about the floor under a standing Character). */
@@ -102,11 +107,11 @@ function cameraRelativeMove(yaw: number, controls: Controls): Vec3 {
 }
 
 /**
- * The input command for one tick. WASD is relative to the camera's yaw in either camera.
- * - Orbit camera: the Aim point lies on the screen-centre ray, a reach beyond the Character
- *   it orbits; the Character faces the way it moves.
- * - Arena camera: the Aim point is where the cursor ray meets the world, and the Character
- *   faces it; Shift raises the Hands.
+ * The input command for one tick. WASD is relative to the camera's yaw in either camera, and
+ * the Character faces its Aim point.
+ * - Orbit camera: the Aim point is where the screen-centre ray (the crosshair) meets the world
+ *   beyond the Character it orbits: things between the camera and the Character don't count.
+ * - Arena camera: the Aim point is where the cursor ray meets the world; Shift raises the Hands.
  */
 export function inputCommandFor(camera: CameraView, controls: Controls): InputCommand {
   const yaw = camera.mode === 'orbit' ? camera.pose.yaw : camera.yaw;
@@ -119,7 +124,8 @@ export function inputCommandFor(camera: CameraView, controls: Controls): InputCo
   };
   if (camera.mode === 'orbit') {
     const { target, pitch } = camera.pose;
-    return { ...command, aimPoint: pointAlong({ origin: target, direction: cameraForward(yaw, pitch) }, AIM_REACH) };
+    const aimPoint = aimPointUnder({ origin: target, direction: cameraForward(yaw, pitch) }, camera.world);
+    return { ...command, aimPoint, faceAimPoint: true };
   }
   // Before the cursor has been over the view there is nothing to aim at or face; the Character faces the way it moves.
   if (!camera.cursorRay) return { ...command, raiseHands: controls.raiseHands };
