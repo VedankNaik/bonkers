@@ -12,8 +12,11 @@ import { add, clampLength, isFiniteVec, length, localPoint, scale, sub, worldPoi
  * it Grabs: a temporary physical joint that slips off if pulled harder than the Grab
  * strength. Released, the joint goes and the arm returns to the standing pose.
  *
- * Tapped (released within the tap time), it Punches instead: for a moment a much stronger
- * muscle swings the Hand out to full reach toward the Aim point. A Punch never Grabs.
+ * Tapped (released within the tap time), it Punches instead, never Grabbing: a much
+ * stronger muscle first draws the Hand up to the chamber in front of the chin, then strikes
+ * through the strike point, so the Punch flies in level over the chest rather than swinging
+ * up into it. The strike point is the Aim point, or the centre of another Character's head
+ * right by it (picked once, as the strike begins, and followed if it moves).
  *
  * The muscle is internal (Hand and torso pushed equally and oppositely), so reaching and
  * Punching never move the Character by themselves; pulling on something it has Grabbed
@@ -28,9 +31,22 @@ const REACH_STIFFNESS = 300;
 const REACH_DAMPING = 30;
 /** A press released within this long (s) is a tap, so a Punch; held longer, the Hand may Grab. */
 const TAP_TIME = 0.2;
-/** How long a Punch swings for after the tap (s). */
-const PUNCH_TIME = 0.25;
-/** Stiffness of the muscle swinging a Punch out to full reach, for the arm's own mass (1/s^2). */
+/** How long a Punch lasts after the tap, chambering then striking (s). */
+const PUNCH_TIME = 0.3;
+/** How long a Punch draws the Hand up to the chamber before striking (s). */
+const PUNCH_CHAMBER_TIME = 0.08;
+/** How far in front of the shoulder, level toward the Aim point, the chamber is (m). */
+const CHAMBER_FORWARD = 0.15;
+/** How far above the shoulder the chamber is (m): about chin height, over the chest. */
+const CHAMBER_UP = 0.3;
+/** How far past its strike point a strike drives the Hand (m), so it is still driving forward when it lands. */
+const STRIKE_PAST = 0.2;
+/**
+ * A head whose centre is this close to the Aim point (m) is struck at instead of the Aim
+ * point: aiming at the neck or chin still lands on the head, aiming at the chest doesn't.
+ */
+const PUNCH_ASSIST_RADIUS = 0.35;
+/** Stiffness of the muscle swinging a Punch, for the arm's own mass (1/s^2). */
 const PUNCH_STIFFNESS = 1200;
 /** Damping of the Hand's movement relative to the torso while Punching (1/s). */
 const PUNCH_DAMPING = 20;
@@ -50,6 +66,8 @@ const GRAB_JOINT_DAMPING = 200;
 const GRAB_SLIP_DISTANCE = 0.25;
 /** Generic joint with no axes locked: all a Grab's holding force comes from its motors. */
 const NO_LOCKED_AXES = 0 as RAPIER.JointAxesMask;
+/** The identity rotation, for the aim assist's query ball. */
+const NO_ROTATION: RAPIER.Rotation = { x: 0, y: 0, z: 0, w: 1 };
 
 export interface HandParts {
   readonly world: RAPIER.World;
@@ -66,8 +84,9 @@ export interface HandParts {
   readonly handOnForearm: Vec3;
   /** The whole Character's weight (N): reach, Punch and Grab forces are multiples of it. */
   readonly characterWeight: number;
+  /** What each collider is: Grab targets, and the heads a Punch strikes at. */
   readonly grabTargets: GrabTargets;
-  /** The Character's own colliders, which its Hands never grab. */
+  /** The Character's own colliders, which its Hands never grab or strike at. */
   readonly isOwnCollider: (collider: RAPIER.Collider) => boolean;
 }
 
@@ -85,7 +104,7 @@ export interface Hand {
   snapshot(): HandSnapshot;
 }
 
-/** How the arm's muscle drives the Hand toward the Aim point. */
+/** How the arm's muscle drives the Hand. */
 interface Muscle {
   /** 1/s^2, for the arm's own mass. */
   readonly stiffness: number;
@@ -93,8 +112,6 @@ interface Muscle {
   readonly damping: number;
   /** Strongest force it pulls with (N). */
   readonly maxForce: number;
-  /** Whether it drives the Hand out to full reach even when the Aim point is nearer. */
-  readonly fullReach: boolean;
 }
 
 interface Grab {
@@ -110,13 +127,18 @@ interface Grab {
 export function createHand(parts: HandParts): Hand {
   const { world, torso, upperArm, forearm, forearmCollider, shoulder, elbow, grabTargets } = parts;
   const armMass = upperArm.mass() + forearm.mass();
+  const assistArea = new RAPIER.Ball(PUNCH_ASSIST_RADIUS);
   let held = false;
   /** How long the button has been held this press (s); 0 while released. */
   let heldFor = 0;
-  /** How much longer the current Punch swings for (s); 0 when not Punching. */
+  /** How much longer the current Punch lasts (s); 0 when not Punching. */
   let punchLeft = 0;
   /** After letting go of everything, a button still held counts for nothing until it is released. */
   let ignoringUntilReleased = false;
+  /** The head the current Punch's strike is at, picked as the strike begins; undefined to strike at the Aim point. */
+  let struckHead: number | undefined;
+  /** Whether the current Punch's strike has begun (and so its head, if any, been picked). */
+  let striking = false;
   let grab: Grab | undefined;
 
   function release(): void {
@@ -135,29 +157,78 @@ export function createHand(parts: HandParts): Hand {
   }
 
   function reachingMuscle(tuning: Tuning): Muscle {
-    const maxForce = tuning.reachForce * parts.characterWeight;
-    return { stiffness: REACH_STIFFNESS, damping: REACH_DAMPING, maxForce, fullReach: false };
+    return { stiffness: REACH_STIFFNESS, damping: REACH_DAMPING, maxForce: tuning.reachForce * parts.characterWeight };
   }
 
   function punchingMuscle(tuning: Tuning): Muscle {
-    const maxForce = tuning.punchStrength * parts.characterWeight;
-    return { stiffness: PUNCH_STIFFNESS, damping: PUNCH_DAMPING, maxForce, fullReach: true };
+    return { stiffness: PUNCH_STIFFNESS, damping: PUNCH_DAMPING, maxForce: tuning.punchStrength * parts.characterWeight };
   }
 
-  /** Muscle force pulling the Hand toward the Aim point (within arm's reach), and back on the torso. */
-  function pull(aimPoint: Vec3, muscle: Muscle, dt: number): void {
-    // Input is never trusted to be well-formed; a broken Aim point would poison the physics world.
-    if (!isFiniteVec(aimPoint)) return;
-    const shoulderAt = worldPoint(torso, parts.shoulderOnTorso);
-    const toAim = sub(aimPoint, shoulderAt);
-    const toAimLength = length(toAim);
-    const reachOffset = muscle.fullReach && toAimLength > 0 ? scale(toAim, ARM_REACH / toAimLength) : clampLength(toAim, ARM_REACH);
+  /** Muscle force pulling the Hand toward a point, and back on the torso at the shoulder. */
+  function pullHandTo(point: Vec3, shoulderAt: Vec3, muscle: Muscle, dt: number): void {
     const handAt = worldPoint(forearm, parts.handOnForearm);
     const relativeVelocity = sub(forearm.linvel(), torso.linvel());
-    const acceleration = sub(scale(sub(add(shoulderAt, reachOffset), handAt), muscle.stiffness), scale(relativeVelocity, muscle.damping));
+    const acceleration = sub(scale(sub(point, handAt), muscle.stiffness), scale(relativeVelocity, muscle.damping));
     const force = clampLength(scale(acceleration, armMass), muscle.maxForce);
     forearm.applyImpulseAtPoint(scale(force, dt), handAt, true);
     torso.applyImpulseAtPoint(scale(force, -dt), shoulderAt, true);
+  }
+
+  /** Reaching: the Hand toward the Aim point, no further than arm's reach. */
+  function reach(aimPoint: Vec3, tuning: Tuning, dt: number): void {
+    const shoulderAt = worldPoint(torso, parts.shoulderOnTorso);
+    pullHandTo(add(shoulderAt, clampLength(sub(aimPoint, shoulderAt), ARM_REACH)), shoulderAt, reachingMuscle(tuning), dt);
+  }
+
+  /** A Punch's first moment: the Hand up to the chamber, in front of the chin. */
+  function chamber(aimPoint: Vec3, tuning: Tuning, dt: number): void {
+    const shoulderAt = worldPoint(torso, parts.shoulderOnTorso);
+    const level = { x: aimPoint.x - shoulderAt.x, y: 0, z: aimPoint.z - shoulderAt.z };
+    const levelLength = length(level);
+    const forward = levelLength > 0 ? scale(level, CHAMBER_FORWARD / levelLength) : level;
+    pullHandTo(add(add(shoulderAt, forward), { x: 0, y: CHAMBER_UP, z: 0 }), shoulderAt, punchingMuscle(tuning), dt);
+  }
+
+  /** The collider handle of another Character's head whose centre is nearest the Aim point, within the assist radius. */
+  function headNear(aimPoint: Vec3): number | undefined {
+    let nearest: { handle: number; distance: number } | undefined;
+    world.intersectionsWithShape(aimPoint, NO_ROTATION, assistArea, (collider) => {
+      const what = grabTargets.get(collider);
+      if (what?.kind !== 'character' || what.part !== 'head' || parts.isOwnCollider(collider)) return true;
+      const distance = length(sub(collider.translation(), aimPoint));
+      if (distance <= PUNCH_ASSIST_RADIUS && (!nearest || distance < nearest.distance)) nearest = { handle: collider.handle, distance };
+      return true;
+    });
+    return nearest?.handle;
+  }
+
+  /** Where the strike drives at: the head picked as it began, if that head is still there, else the Aim point. */
+  function strikePoint(aimPoint: Vec3): Vec3 {
+    if (!striking) {
+      striking = true;
+      struckHead = headNear(aimPoint);
+    }
+    const head = struckHead === undefined ? undefined : world.getCollider(struckHead);
+    if (!head) return aimPoint;
+    const { x, y, z } = head.translation();
+    return { x, y, z };
+  }
+
+  /** The rest of a Punch: drive the Hand through the strike point, out to at least full reach. */
+  function strike(aimPoint: Vec3, tuning: Tuning, dt: number): void {
+    const shoulderAt = worldPoint(torso, parts.shoulderOnTorso);
+    const toStrikePoint = sub(strikePoint(aimPoint), shoulderAt);
+    const distance = length(toStrikePoint);
+    if (distance === 0) return;
+    const drivenTo = add(shoulderAt, scale(toStrikePoint, Math.max(ARM_REACH, distance + STRIKE_PAST) / distance));
+    pullHandTo(drivenTo, shoulderAt, punchingMuscle(tuning), dt);
+  }
+
+  /** Start a Punch: chamber first, its strike (and head) still to come. */
+  function startPunch(): void {
+    punchLeft = PUNCH_TIME;
+    striking = false;
+    struckHead = undefined;
   }
 
   /** The nearest grabbable thing touching the Hand end of the forearm, if any. */
@@ -209,14 +280,19 @@ export function createHand(parts: HandParts): Hand {
     return length(sub(handAt, worldPoint(current.other, current.anchorOnOther))) > GRAB_SLIP_DISTANCE;
   }
 
-  /** Released this tick: a tap starts a Punch; a Punch already under way swings on. */
+  /** Released this tick: a tap starts a Punch; a Punch under way chambers, then strikes. */
   function driveReleased(aimPoint: Vec3, tuning: Tuning, dt: number): void {
     release();
-    if (heldFor > 0 && heldFor <= TAP_TIME) punchLeft = PUNCH_TIME;
+    if (heldFor > 0 && heldFor <= TAP_TIME) startPunch();
     heldFor = 0;
     configureArm(tuning);
     if (punchLeft <= 0) return;
-    pull(aimPoint, punchingMuscle(tuning), dt);
+    // Input is never trusted to be well-formed; a broken Aim point would poison the physics world.
+    if (isFiniteVec(aimPoint)) {
+      const chambering = PUNCH_TIME - punchLeft < PUNCH_CHAMBER_TIME;
+      if (chambering) chamber(aimPoint, tuning, dt);
+      else strike(aimPoint, tuning, dt);
+    }
     punchLeft = Math.max(0, punchLeft - dt);
   }
 
@@ -242,7 +318,7 @@ export function createHand(parts: HandParts): Hand {
         const touched = touching();
         if (touched) startGrab(touched.collider, touched.target, tuning);
       }
-      pull(aimPoint, reachingMuscle(tuning), dt);
+      if (isFiniteVec(aimPoint)) reach(aimPoint, tuning, dt);
     },
 
     canPushOffArena() {

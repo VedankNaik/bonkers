@@ -86,7 +86,7 @@ const FEET_DOWN_MARGIN = 0.15;
  * How much hard head impact fills the Stun meter from empty: the impulse above the Stun
  * threshold, per newton of the Character's weight (s).
  */
-const STUN_METER_CAPACITY = 0.05;
+const STUN_METER_CAPACITY = 0.1;
 /** Joint damping left in a Stunned Character's limp body, so it doesn't flail (1/s). */
 const LIMP_DAMPING = 2;
 /** Movement inputs shorter than this count as standing still. */
