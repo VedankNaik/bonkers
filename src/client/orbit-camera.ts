@@ -13,6 +13,8 @@ const TARGET_ABOVE_TORSO = 0.3;
 export interface OrbitCamera {
   /** The camera's pose orbiting the given torso pose of the player's Character. */
   poseAround(torso: Pick<BodyPose, 'position'>): OrbitCameraPose;
+  /** Switch the controller on or off; off, clicks don't lock the pointer (and it is let go). */
+  setActive(active: boolean): void;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -26,9 +28,10 @@ function clamp(value: number, min: number, max: number): number {
 export function createOrbitCamera(element: HTMLElement, onLockChange: (locked: boolean) => void): OrbitCamera {
   let yaw = 0;
   let pitch = STARTING_PITCH;
+  let active = true;
 
   element.addEventListener('click', () => {
-    if (document.pointerLockElement === element) return;
+    if (!active || document.pointerLockElement === element) return;
     // Browsers refuse a re-lock straight after the player pressed Escape; they can click again.
     Promise.resolve(element.requestPointerLock()).catch(() => {});
   });
@@ -45,6 +48,11 @@ export function createOrbitCamera(element: HTMLElement, onLockChange: (locked: b
       const { x, y, z } = torso.position;
       const target: Vec3 = { x, y: y + TARGET_ABOVE_TORSO, z };
       return { target, yaw, pitch, distance: DISTANCE };
+    },
+
+    setActive(isActive) {
+      active = isActive;
+      if (!active && document.pointerLockElement === element) document.exitPointerLock();
     },
   };
 }

@@ -26,6 +26,12 @@ export interface InputCommand {
   /** Whether each Hand's button is held this tick. Tap (Punch) vs hold (reach and Grab) is decided inside the sim. */
   readonly hands: Readonly<Record<HandSide, boolean>>;
   readonly aimPoint: Vec3;
+  /**
+   * Turn to face the Aim point (as the Arena camera asks) rather than the way the Character last
+   * moved; ignored while hanging on to the Arena.
+   */
+  readonly faceAimPoint: boolean;
+  /** Raise both Hands overhead: they reach up there rather than toward the Aim point. */
   readonly raiseHands: boolean;
   readonly respawn: boolean;
 }
@@ -149,7 +155,8 @@ export type GrabTarget =
 /**
  * What a Hand is doing.
  * - idle: its button is not held; the arm hangs in the standing pose.
- * - reaching: its button is held and it is extending toward the Aim point.
+ * - reaching: its button is held and it is extending toward the Aim point, or the Hands are
+ *   raised and it is reaching overhead.
  * - grabbing: it touched something while reaching (held past a tap) and is holding on.
  * - punching: its button was tapped (pressed and released quickly); it swings toward the
  *   Aim point and never Grabs.

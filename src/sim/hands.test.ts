@@ -159,6 +159,19 @@ describe('hanging from the ledge', () => {
     expect(pelvis.y).toBeLessThan(0);
   });
 
+  it('hanging on, it does not twist round to face an Aim point off to the side', async () => {
+    const { sim, hang } = await hangingFromTheLip();
+    const facingWall = () => {
+      const q = partPose(sim, 'hanger', 'torso').rotation;
+      // The torso's local +z, flattened: hanging off the -z edge facing the lip, it points +z.
+      return 1 - 2 * (q.x * q.x + q.y * q.y);
+    };
+
+    stepFor(sim, 2 * ONE_SECOND, { hanger: { ...hang, aimPoint: { x: 20, y: 0, z: -10 }, faceAimPoint: true } });
+
+    expect(facingWall()).toBeGreaterThan(Math.cos((30 * Math.PI) / 180));
+  });
+
   it('letting go of the lip drops the Character to a Ring-out', async () => {
     const { sim } = await hangingFromTheLip();
 
@@ -196,5 +209,36 @@ describe('hanging from the ledge', () => {
     const pelvis = partPose(sim, 'hanger', 'pelvis').position;
     expect(pelvis.z).toBeGreaterThan(-edge + 0.5);
     expect(pelvis.y).toBeGreaterThan(0.6);
+  });
+});
+
+describe('raising the Hands', () => {
+  it('raise-hands lifts both Hands overhead, and they come back down when it stops', async () => {
+    const sim = await createSimulation();
+    sim.addCharacter({ id: 'raiser', position: { x: 0, y: 0, z: 0 } });
+    stepFor(sim, ONE_SECOND / 2);
+
+    stepFor(sim, ONE_SECOND, { raiser: { ...NO_INPUT, aimPoint: { x: 0, y: 1.5, z: 3 }, raiseHands: true } });
+    const head = partPose(sim, 'raiser', 'head').position.y;
+    for (const forearm of ['leftForearm', 'rightForearm'] as const) {
+      expect(partPose(sim, 'raiser', forearm).position.y, forearm).toBeGreaterThan(head);
+    }
+
+    stepFor(sim, 2 * ONE_SECOND);
+    for (const forearm of ['leftForearm', 'rightForearm'] as const) {
+      expect(partPose(sim, 'raiser', forearm).position.y, forearm).toBeLessThan(partPose(sim, 'raiser', 'torso').position.y);
+    }
+  });
+
+  it('with the Hands raised, a held Hand reaches overhead too, not toward the Aim point', async () => {
+    const sim = await createSimulation();
+    sim.addCharacter({ id: 'raiser', position: { x: 0, y: 0, z: 0 } });
+    stepFor(sim, ONE_SECOND / 2);
+
+    const lowInFront = { x: 0, y: 0.5, z: 1.5 };
+    stepFor(sim, ONE_SECOND, { raiser: { ...holding(lowInFront, ['right']), raiseHands: true } });
+
+    expect(handState(sim, 'raiser', 'right').state).toBe('reaching');
+    expect(partPose(sim, 'raiser', 'rightForearm').position.y).toBeGreaterThan(partPose(sim, 'raiser', 'head').position.y);
   });
 });

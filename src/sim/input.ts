@@ -6,6 +6,7 @@ export const NO_INPUT: InputCommand = {
   jump: false,
   hands: { left: false, right: false },
   aimPoint: { x: 0, y: 0, z: 0 },
+  faceAimPoint: false,
   raiseHands: false,
   respawn: false,
 };

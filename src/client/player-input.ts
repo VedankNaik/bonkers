@@ -9,6 +9,8 @@ const KEY_BINDINGS: Readonly<Record<string, ControlName>> = {
   KeyD: 'right',
   Space: 'jump',
   KeyR: 'respawn',
+  ShiftLeft: 'raiseHands',
+  ShiftRight: 'raiseHands',
 };
 
 /** MouseEvent.button: 0 is the main (left) button, 2 the secondary (right). */
@@ -24,7 +26,8 @@ export interface PlayerInput {
 
 /**
  * Turns the keyboard and mouse into the player's per-tick controls (WASD, Space to jump,
- * R to respawn; left and right mouse buttons, pressed on `canvas`, hold the left and right Hands).
+ * R to respawn, Shift to raise the Hands; left and right mouse buttons, pressed on `canvas`,
+ * hold the left and right Hands).
  * `handsActive` says whether a press on the canvas is aimed play; when it isn't (e.g. the click
  * that locks the pointer for the Orbit camera), the press moves no Hand.
  */

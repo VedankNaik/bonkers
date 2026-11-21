@@ -1,4 +1,5 @@
 import { NO_INPUT, type InputCommand, type Vec3 } from '../sim';
+import { aimPointUnder, pointAlong, type AimWorld, type Ray } from './aim-ray';
 
 /**
  * Camera to input translation: a pure function from the camera and the player's
@@ -18,7 +19,21 @@ export interface OrbitCameraPose {
   readonly distance: number;
 }
 
-export type CameraView = { readonly mode: 'orbit'; readonly pose: OrbitCameraPose };
+/**
+ * The Arena camera: fixed, angled over the whole Arena. The Aim point is where the ray under
+ * the cursor meets the world.
+ */
+export interface ArenaCameraView {
+  readonly mode: 'arena';
+  /** Which way the camera looks about world up (radians), for camera-relative movement; 0 looks along +z. */
+  readonly yaw: number;
+  /** The ray from the camera through the cursor, or undefined before the cursor has been over the view. */
+  readonly cursorRay: Ray | undefined;
+  /** What the cursor ray can land on. */
+  readonly world: AimWorld;
+}
+
+export type CameraView = { readonly mode: 'orbit'; readonly pose: OrbitCameraPose } | ArenaCameraView;
 
 /** What the player is holding this tick, in camera terms. */
 export interface Controls {
@@ -31,6 +46,8 @@ export interface Controls {
   /** Mouse buttons: left holds the left Hand, right the right Hand. */
   readonly leftHand: boolean;
   readonly rightHand: boolean;
+  /** Shift: raise the Hands overhead (Arena camera). */
+  readonly raiseHands: boolean;
 }
 
 export const NO_CONTROLS: Controls = {
@@ -42,6 +59,7 @@ export const NO_CONTROLS: Controls = {
   respawn: false,
   leftHand: false,
   rightHand: false,
+  raiseHands: false,
 };
 
 /** How far past the orbit target, along the screen-centre ray, the Aim point lies. */
@@ -56,10 +74,6 @@ export function cameraForward(yaw: number, pitch: number): Vec3 {
   return { x: Math.sin(yaw) * Math.cos(pitch), y: Math.sin(pitch), z: Math.cos(yaw) * Math.cos(pitch) };
 }
 
-function pointAlong(origin: Vec3, direction: Vec3, distance: number): Vec3 {
-  return { x: origin.x + direction.x * distance, y: origin.y + direction.y * distance, z: origin.z + direction.z * distance };
-}
-
 /**
  * Where the Orbit camera sits: behind its target on the screen-centre ray, pulled in when
  * looking up so it stays above the floor. Pulling in keeps the ray, and so the Aim point, unchanged.
@@ -67,7 +81,7 @@ function pointAlong(origin: Vec3, direction: Vec3, distance: number): Vec3 {
 export function orbitCameraPosition({ target, yaw, pitch, distance }: OrbitCameraPose): Vec3 {
   const forward = cameraForward(yaw, pitch);
   const fitted = forward.y > 0 ? Math.max(MIN_CAMERA_DISTANCE, Math.min(distance, MIN_CAMERA_DROP / forward.y)) : distance;
-  return pointAlong(target, forward, -fitted);
+  return pointAlong({ origin: target, direction: forward }, -fitted);
 }
 
 function axis(positive: boolean, negative: boolean): number {
@@ -88,17 +102,26 @@ function cameraRelativeMove(yaw: number, controls: Controls): Vec3 {
 }
 
 /**
- * The input command for one tick. Orbit camera: WASD is relative to the camera's yaw, and
- * the Aim point lies on the screen-centre ray, a reach beyond the Character it orbits.
+ * The input command for one tick. WASD is relative to the camera's yaw in either camera.
+ * - Orbit camera: the Aim point lies on the screen-centre ray, a reach beyond the Character
+ *   it orbits; the Character faces the way it moves.
+ * - Arena camera: the Aim point is where the cursor ray meets the world, and the Character
+ *   faces it; Shift raises the Hands.
  */
 export function inputCommandFor(camera: CameraView, controls: Controls): InputCommand {
-  const { target, yaw, pitch } = camera.pose;
-  return {
+  const yaw = camera.mode === 'orbit' ? camera.pose.yaw : camera.yaw;
+  const command: InputCommand = {
     ...NO_INPUT,
     move: cameraRelativeMove(yaw, controls),
     jump: controls.jump,
     respawn: controls.respawn,
     hands: { left: controls.leftHand, right: controls.rightHand },
-    aimPoint: pointAlong(target, cameraForward(yaw, pitch), AIM_REACH),
   };
+  if (camera.mode === 'orbit') {
+    const { target, pitch } = camera.pose;
+    return { ...command, aimPoint: pointAlong({ origin: target, direction: cameraForward(yaw, pitch) }, AIM_REACH) };
+  }
+  // Before the cursor has been over the view there is nothing to aim at or face; the Character faces the way it moves.
+  if (!camera.cursorRay) return { ...command, raiseHands: controls.raiseHands };
+  return { ...command, aimPoint: aimPointUnder(camera.cursorRay, camera.world), faceAimPoint: true, raiseHands: controls.raiseHands };
 }

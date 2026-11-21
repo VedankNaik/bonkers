@@ -18,6 +18,10 @@ import { add, clampLength, isFiniteVec, length, localPoint, scale, sub, worldPoi
  * up into it. The strike point is the Aim point, or the centre of another Character's head
  * right by it (picked once, as the strike begins, and followed if it moves).
  *
+ * Raised (raise-hands), the Hand reaches up overhead instead of toward the Aim point, held or
+ * not; only a held Hand Grabs, and a tap still Punches (up there). A Grab held while raised
+ * keeps pulling up there too, so pulling down (a pull-up) means letting raise-hands go.
+ *
  * The muscle is internal (Hand and torso pushed equally and oppositely), so reaching and
  * Punching never move the Character by themselves; pulling on something it has Grabbed
  * does. That is all a throw (swing, then let go) or a pull-up (Grab the lip, pull down) needs.
@@ -50,6 +54,13 @@ const PUNCH_ASSIST_RADIUS = 0.35;
 const PUNCH_STIFFNESS = 1200;
 /** Damping of the Hand's movement relative to the torso while Punching (1/s). */
 const PUNCH_DAMPING = 20;
+/**
+ * Where a raised Hand reaches: this far above its shoulder and this far in front of it (m),
+ * along the way the torso faces. Not straight up: pulling the end of a hanging arm straight up
+ * would only fold it.
+ */
+const RAISED_UP = 0.8;
+const RAISED_FORWARD = 0.3;
 /** Joint damping left in a slack (reaching, grabbing or punching) arm, so it doesn't flail (1/s). */
 const SLACK_ARM_DAMPING = 5;
 /** Contacts closer than this (m) count as the Hand touching something. */
@@ -92,7 +103,9 @@ export interface HandParts {
 
 export interface Hand {
   /** Reach, Grab, Punch or let go for one tick, for dt seconds; call before the world steps. */
-  drive(held: boolean, aimPoint: Vec3, tuning: Tuning, dt: number): void;
+  drive(held: boolean, aimPoint: Vec3, raised: boolean, tuning: Tuning, dt: number): void;
+  /** Whether this Hand is Grabbing the Arena (the Character is hanging on, or holding the floor). */
+  grabbingArena(): boolean;
   /** Whether the Character may push off the Arena this Hand has Grabbed: once per Grab. */
   canPushOffArena(): boolean;
   /** Use up this Grab's push off the Arena. */
@@ -129,12 +142,16 @@ export function createHand(parts: HandParts): Hand {
   const armMass = upperArm.mass() + forearm.mass();
   const assistArea = new RAPIER.Ball(PUNCH_ASSIST_RADIUS);
   let held = false;
+  /** Whether the Hands are raised overhead this tick. */
+  let raised = false;
   /** How long the button has been held this press (s); 0 while released. */
   let heldFor = 0;
   /** How much longer the current Punch lasts (s); 0 when not Punching. */
   let punchLeft = 0;
   /** After letting go of everything, a button still held counts for nothing until it is released. */
   let ignoringUntilReleased = false;
+  /** Likewise raise-hands, still held after letting go of everything, until it is released. */
+  let raiseIgnoredUntilReleased = false;
   /** The head the current Punch's strike is at, picked as the strike begins; undefined to strike at the Aim point. */
   let struckHead: number | undefined;
   /** Whether the current Punch's strike has begun (and so its head, if any, been picked). */
@@ -149,7 +166,7 @@ export function createHand(parts: HandParts): Hand {
 
   /** Slack while in use, so the muscle can move the arm; the standing pose otherwise. */
   function configureArm(tuning: Tuning): void {
-    const inUse = held || punchLeft > 0;
+    const inUse = held || raised || punchLeft > 0;
     const [stiffness, damping] = inUse ? [0, SLACK_ARM_DAMPING] : [tuning.motorStiffness, tuning.motorDamping];
     for (const joint of [shoulder, elbow]) {
       for (const axis of ANGULAR_AXES) joint.configureMotorPosition(axis, 0, stiffness, damping);
@@ -172,6 +189,13 @@ export function createHand(parts: HandParts): Hand {
     const force = clampLength(scale(acceleration, armMass), muscle.maxForce);
     forearm.applyImpulseAtPoint(scale(force, dt), handAt, true);
     torso.applyImpulseAtPoint(scale(force, -dt), shoulderAt, true);
+  }
+
+  /** Where a raised Hand reaches: up over its shoulder, a little in front. */
+  function raisedPoint(): Vec3 {
+    const shoulderAt = worldPoint(torso, parts.shoulderOnTorso);
+    const forward = sub(worldPoint(torso, { x: 0, y: 0, z: 1 }), torso.translation());
+    return add(add(shoulderAt, scale(forward, RAISED_FORWARD)), { x: 0, y: RAISED_UP, z: 0 });
   }
 
   /** Reaching: the Hand toward the Aim point, no further than arm's reach. */
@@ -286,7 +310,11 @@ export function createHand(parts: HandParts): Hand {
     if (heldFor > 0 && heldFor <= TAP_TIME) startPunch();
     heldFor = 0;
     configureArm(tuning);
-    if (punchLeft <= 0) return;
+    if (punchLeft <= 0) {
+      // Raised but not held: reach up there, but never Grab.
+      if (raised && isFiniteVec(aimPoint)) reach(aimPoint, tuning, dt);
+      return;
+    }
     // Input is never trusted to be well-formed; a broken Aim point would poison the physics world.
     if (isFiniteVec(aimPoint)) {
       const chambering = PUNCH_TIME - punchLeft < PUNCH_CHAMBER_TIME;
@@ -297,11 +325,15 @@ export function createHand(parts: HandParts): Hand {
   }
 
   return {
-    drive(isHeld, aimPoint, tuning, dt) {
+    drive(isHeld, aimPoint, isRaised, tuning, dt) {
       if (ignoringUntilReleased && !isHeld) ignoringUntilReleased = false;
       held = isHeld && !ignoringUntilReleased;
+      if (raiseIgnoredUntilReleased && !isRaised) raiseIgnoredUntilReleased = false;
+      raised = isRaised && !raiseIgnoredUntilReleased;
+      // Raised, the Hand reaches (and Punches) overhead rather than toward the Aim point.
+      const handAim = raised ? raisedPoint() : aimPoint;
       if (!held) {
-        driveReleased(aimPoint, tuning, dt);
+        driveReleased(handAim, tuning, dt);
         return;
       }
       // A new press ends any Punch still swinging.
@@ -318,7 +350,11 @@ export function createHand(parts: HandParts): Hand {
         const touched = touching();
         if (touched) startGrab(touched.collider, touched.target, tuning);
       }
-      if (isFiniteVec(aimPoint)) reach(aimPoint, tuning, dt);
+      if (isFiniteVec(handAim)) reach(handAim, tuning, dt);
+    },
+
+    grabbingArena() {
+      return grab?.target.kind === 'arena';
     },
 
     canPushOffArena() {
@@ -332,7 +368,9 @@ export function createHand(parts: HandParts): Hand {
     letGo() {
       release();
       ignoringUntilReleased = true;
+      raiseIgnoredUntilReleased = true;
       held = false;
+      raised = false;
       heldFor = 0;
       punchLeft = 0;
     },
@@ -344,7 +382,8 @@ export function createHand(parts: HandParts): Hand {
     snapshot() {
       if (grab) return { state: 'grabbing', grabbed: grab.target };
       if (held) return { state: 'reaching' };
-      return punchLeft > 0 ? { state: 'punching' } : { state: 'idle' };
+      if (punchLeft > 0) return { state: 'punching' };
+      return raised ? { state: 'reaching' } : { state: 'idle' };
     },
   };
 }

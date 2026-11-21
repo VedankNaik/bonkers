@@ -89,6 +89,8 @@ const FEET_DOWN_MARGIN = 0.15;
 const STUN_METER_CAPACITY = 0.1;
 /** Joint damping left in a Stunned Character's limp body, so it doesn't flail (1/s). */
 const LIMP_DAMPING = 2;
+/** An Aim point closer than this (m, horizontally) to the pelvis gives no direction to face. */
+const FACE_AIM_MIN_DISTANCE = 0.2;
 /** Movement inputs shorter than this count as standing still. */
 const MOVE_DEADZONE = 0.05;
 
@@ -231,7 +233,7 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
   };
   const hands: Readonly<Record<HandSide, Hand>> = { left: createHandFor('left'), right: createHandFor('right') };
 
-  /** The heading the Character turns to face: the way it last moved. Built facing +z. */
+  /** The heading the Character turns to face: the Aim point when asked to, else the way it last moved. Built facing +z. */
   let heading = 0;
   /**
    * Whether last tick's input held jump; a jump happens only when the press is first made.
@@ -357,11 +359,28 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
     for (const b of bodies.values()) b.applyImpulse({ x: 0, y: b.mass() * tuning.jumpSpeed, z: 0 }, true);
   }
 
+  /**
+   * The heading from the pelvis toward a point, or undefined if the point is malformed or
+   * right on top of the Character (no direction to face).
+   */
+  function headingToward(point: Vec3): number | undefined {
+    const p = pelvis.translation();
+    const dx = point.x - p.x;
+    const dz = point.z - p.z;
+    const distance = Math.hypot(dx, dz);
+    if (!Number.isFinite(distance) || distance < FACE_AIM_MIN_DISTANCE) return undefined;
+    return Math.atan2(dx, dz);
+  }
+
   /** Balance assist, stepping, jumping, turning and the Hands, for one tick of input. */
   function driveBody(input: InputCommand, tuning: Tuning, dt: number): void {
     const move = groundMove(input.move);
     const speed = Math.hypot(move.x, move.z);
-    if (speed > MOVE_DEADZONE) heading = Math.atan2(move.x, move.z);
+    // Hanging on to the Arena, the Character doesn't twist round to the Aim point.
+    const hangingOn = HAND_SIDES.some((side) => hands[side].grabbingArena());
+    const towardAim = input.faceAimPoint && !hangingOn ? headingToward(input.aimPoint) : undefined;
+    if (towardAim !== undefined) heading = towardAim;
+    else if (speed > MOVE_DEADZONE) heading = Math.atan2(move.x, move.z);
     driveLegs(speed, tuning, dt);
     applyPelvisAssist(move, tuning, dt);
     jump(input.jump, tuning);
@@ -369,7 +388,7 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
     applyTurnTorque(torso, tuning, dt);
     applyUprightTorque(torso, tuning, dt);
     applyUprightTorque(pelvis, tuning, dt);
-    for (const side of HAND_SIDES) hands[side].drive(input.hands[side], input.aimPoint, tuning, dt);
+    for (const side of HAND_SIDES) hands[side].drive(input.hands[side], input.aimPoint, input.raiseHands, tuning, dt);
   }
 
   /** Motor stiffness and damping for every joint but the hips' swing axis (stepping's) and the arms (the Hands'). */
@@ -384,8 +403,8 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
 
   /**
    * Stunned (ADR 0001): every joint motor off and nothing driven, so no balance assist either;
-   * the body goes limp and the Hands let go. Jump and Hand buttons still held when it recovers
-   * must be pressed afresh to act.
+   * the body goes limp and the Hands let go. Jump, Hand buttons and raise-hands still held when
+   * it recovers must be pressed afresh to act.
    */
   function goLimp(): void {
     for (const side of HAND_SIDES) hands[side].letGo();

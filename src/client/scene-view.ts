@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Arena, BodyPartName, BodyPose, BodyShape, CharacterId, Snapshot } from '../sim';
-import { orbitCameraPosition, type OrbitCameraPose } from './camera-input';
+import type { Ray } from './aim-ray';
+import type { CameraPlacement } from './cameras';
 import { interpolatePose, type InterpolatedPose } from './interpolate';
 
 const COLORS = {
@@ -13,19 +14,32 @@ const COLORS = {
   dummy: 0x9b8fd4,
 };
 
+/** The camera's vertical field of view (degrees), in windows at least as wide as tall. */
+const VERTICAL_FOV = 60;
+
 export interface SceneViewOptions {
   /** The Character the player controls, drawn in its own colour. */
   readonly playerCharacterId: CharacterId;
 }
 
-/** The Orbit camera's pose around the player's (interpolated) torso. */
-export type CameraPoseAround = (torso: InterpolatedPose) => OrbitCameraPose;
+/** Where to put the camera, given the player's interpolated torso (undefined if it isn't in the snapshot). */
+export type CameraFor = (torso: InterpolatedPose | undefined) => CameraPlacement | undefined;
+
+/** A point on the canvas in normalised device coordinates: -1 to 1 across and up. */
+export interface ScreenPoint {
+  readonly x: number;
+  readonly y: number;
+}
 
 export interface SceneView {
   /** The canvas drawn into; the Orbit camera locks the pointer to it. */
   readonly canvas: HTMLCanvasElement;
-  /** Draw bodies interpolated between two consecutive snapshots, seen from the Orbit camera. */
-  render(previous: Snapshot, current: Snapshot, alpha: number, cameraPoseAround: CameraPoseAround): void;
+  /** Draw bodies interpolated between two consecutive snapshots, from wherever cameraFor places the camera. */
+  render(previous: Snapshot, current: Snapshot, alpha: number, cameraFor: CameraFor): void;
+  /** Where a mouse event over the canvas is, as a screen point. */
+  screenPointOf(event: MouseEvent): ScreenPoint;
+  /** The ray from a camera at `placement` through a point on the canvas. */
+  rayThrough(point: ScreenPoint, placement: CameraPlacement): Ray;
 }
 
 function geometryFor(shape: BodyShape): THREE.BufferGeometry {
@@ -48,7 +62,9 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
   scene.background = new THREE.Color(COLORS.sky);
   scene.fog = new THREE.Fog(COLORS.sky, 40, 90);
 
-  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 200);
+  const camera = new THREE.PerspectiveCamera(VERTICAL_FOV, 1, 0.1, 200);
+  // Builds cursor rays from any placement, matching the drawing camera's projection.
+  const rayCamera = camera.clone();
 
   scene.add(new THREE.HemisphereLight(0xffffff, 0x6b8fb3, 1.4));
   const sun = new THREE.DirectionalLight(0xffffff, 1.6);
@@ -101,6 +117,8 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
     const { clientWidth: w, clientHeight: h } = container;
     renderer.setSize(w, h);
     camera.aspect = w / h;
+    // In a window taller than wide, widen the view so it is never narrower than VERTICAL_FOV across.
+    camera.fov = camera.aspect >= 1 ? VERTICAL_FOV : (2 * Math.atan(Math.tan((VERTICAL_FOV * Math.PI) / 360) / camera.aspect) * 180) / Math.PI;
     camera.updateProjectionMatrix();
   }
   window.addEventListener('resize', resize);
@@ -122,16 +140,19 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
     return bodies;
   }
 
-  function placeCamera(pose: OrbitCameraPose): void {
-    const position = orbitCameraPosition(pose);
-    camera.position.set(position.x, position.y, position.z);
-    camera.lookAt(pose.target.x, pose.target.y, pose.target.z);
+  function place(target: THREE.PerspectiveCamera, { position, lookAt }: CameraPlacement): void {
+    target.position.set(position.x, position.y, position.z);
+    target.lookAt(lookAt.x, lookAt.y, lookAt.z);
+    target.updateMatrixWorld();
   }
+
+  const raycaster = new THREE.Raycaster();
 
   return {
     canvas: renderer.domElement,
 
-    render(previous, current, alpha, cameraPoseAround) {
+    render(previous, current, alpha, cameraFor) {
+      let playerTorso: InterpolatedPose | undefined;
       const previousById = new Map(allBodies(previous).map(({ body }) => [body.id, body]));
       // A respawned Character jumped there this tick; don't draw it sweeping up from below.
       const respawned = new Set(current.events.filter((e) => e.kind === 'respawn').map((e) => e.characterId));
@@ -143,8 +164,10 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
         const mesh = meshFor(body, material);
         mesh.position.set(pose.position.x, pose.position.y, pose.position.z);
         mesh.quaternion.set(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);
-        if (characterId === playerCharacterId && part === 'torso') placeCamera(cameraPoseAround(pose));
+        if (characterId === playerCharacterId && part === 'torso') playerTorso = pose;
       }
+      const placement = cameraFor(playerTorso);
+      if (placement) place(camera, placement);
       for (const [id, mesh] of bodyMeshes) {
         if (seen.has(id)) continue;
         scene.remove(mesh);
@@ -152,6 +175,19 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
         bodyMeshes.delete(id);
       }
       renderer.render(scene, camera);
+    },
+
+    screenPointOf(event) {
+      const { clientWidth: width, clientHeight: height } = renderer.domElement;
+      return { x: (event.offsetX / width) * 2 - 1, y: 1 - (event.offsetY / height) * 2 };
+    },
+
+    rayThrough(point, placement) {
+      rayCamera.copy(camera);
+      place(rayCamera, placement);
+      raycaster.setFromCamera(new THREE.Vector2(point.x, point.y), rayCamera);
+      const { origin: o, direction: d } = raycaster.ray;
+      return { origin: { x: o.x, y: o.y, z: o.z }, direction: { x: d.x, y: d.y, z: d.z } };
     },
   };
 }

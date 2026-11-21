@@ -82,6 +82,23 @@ describe('Stun', () => {
     expect(await highestPelvisAfterRecovery(true)).toBeCloseTo(await highestPelvisAfterRecovery(false), 2);
   });
 
+  it('raise-hands held through a Stun does nothing on recovery until pressed afresh', async () => {
+    const stunDuration = 1;
+    const sim = await victimStunnedWhileGrabbing({ stunDuration });
+    const raising: InputCommand = { ...NO_INPUT, raiseHands: true };
+
+    // Hold raise-hands through the Stun and well past it: the Hands stay down.
+    stepFor(sim, (stunDuration + 1) * ONE_SECOND, { victim: raising });
+    expect(stunOf(sim, 'victim').stunned).toBe(false);
+    const head = partPose(sim, 'victim', 'head').position.y;
+    expect(partPose(sim, 'victim', 'rightForearm').position.y).toBeLessThan(head);
+
+    // Let go and raise afresh: up they go.
+    sim.step({ victim: NO_INPUT });
+    stepFor(sim, ONE_SECOND, { victim: raising });
+    expect(partPose(sim, 'victim', 'rightForearm').position.y).toBeGreaterThan(partPose(sim, 'victim', 'head').position.y);
+  });
+
   it('the Stun meter drains when impacts stop', async () => {
     // One small ball landing on a Dummy's head: a knock, but not enough to Stun.
     const sim = await createSimulation({

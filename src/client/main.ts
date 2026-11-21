@@ -1,9 +1,12 @@
-import { createSimulation, NO_INPUT, TICK_RATE, type CharacterId, type InputCommand, type Snapshot, type Vec3 } from '../sim';
-import { inputCommandFor } from './camera-input';
+import { createSimulation, NO_INPUT, TICK_RATE, type BodyPose, type CharacterId, type InputCommand, type Snapshot, type Vec3 } from '../sim';
+import type { AimWorld } from './aim-ray';
+import { inputCommandFor, type CameraView } from './camera-input';
+import { ARENA_CAMERA, cameraYaw, orbitCameraPlacement, type CameraPlacement } from './cameras';
+import { createCameraModeSwitch, type CameraMode } from './camera-mode';
 import { startFixedTickLoop } from './fixed-tick-loop';
 import { createOrbitCamera } from './orbit-camera';
 import { createPlayerInput } from './player-input';
-import { createSceneView } from './scene-view';
+import { createSceneView, type CameraFor, type ScreenPoint } from './scene-view';
 import { createTuningPanel } from './tuning-panel';
 
 const PLAYER_ID: CharacterId = 'player';
@@ -27,6 +30,24 @@ function dummySpawn(index: number): Vec3 {
 /** The player Character's torso in a snapshot: what the Orbit camera follows. */
 function playerTorso(snapshot: Snapshot) {
   return snapshot.characters.find((c) => c.id === PLAYER_ID)?.bodies.find((b) => b.part === 'torso');
+}
+
+/** What the Arena camera's cursor ray can land on: the Arena and every body but the player's own. */
+function aimWorld(snapshot: Snapshot, arena: AimWorld['arena']): AimWorld {
+  const others = snapshot.characters.filter((c) => c.id !== PLAYER_ID).flatMap((c) => c.bodies);
+  return { arena, bodies: [...snapshot.bodies, ...others] };
+}
+
+/** How each camera mode works in the client. */
+interface CameraModeBehaviour {
+  /** The controls hint shown in this mode. */
+  readonly hint: string;
+  /** Whether the mode locks the pointer (so Hands only answer once it is locked). */
+  readonly locksPointer: boolean;
+  /** The camera, for translating this tick's controls into an input command. */
+  view(torso: Pick<BodyPose, 'position'>): CameraView;
+  /** Where to draw from, given the player's interpolated torso (undefined if it is missing). */
+  placement(torso: Pick<BodyPose, 'position'> | undefined): CameraPlacement | undefined;
 }
 
 async function main(): Promise<void> {
@@ -53,18 +74,59 @@ async function main(): Promise<void> {
   document.getElementById('status')?.remove();
   const view = createSceneView(document.body, sim.arena, { playerCharacterId: PLAYER_ID });
   createTuningPanel({ sim, addDummy, removeDummy, dummyCount: () => dummyIds.length });
-  // In the Orbit camera, Hands only answer once the pointer is locked: the click that locks it isn't a reach.
-  const playerInput = createPlayerInput(window, view.canvas, () => document.pointerLockElement === view.canvas);
   const hint = document.getElementById('hint');
-  const orbitCamera = createOrbitCamera(view.canvas, (locked) => hint?.toggleAttribute('hidden', locked));
+  const cameraMode = createCameraModeSwitch(window, showMode);
+  const orbitCamera = createOrbitCamera(view.canvas, () => showMode(cameraMode.mode));
+
+  // Where the cursor last was over the view, for the Arena camera's Aim point. Kept when the
+  // cursor leaves, so a held Hand doesn't swing off toward the Arena's centre.
+  let cursor: ScreenPoint | undefined;
+  view.canvas.addEventListener('mousemove', (event) => (cursor = view.screenPointOf(event)));
+
+  const modes: Readonly<Record<CameraMode, CameraModeBehaviour>> = {
+    orbit: {
+      hint: 'Click to look around · WASD move · Space jump · Left/right mouse: tap to Punch, hold to Grab · R respawn · C Arena camera · Esc frees the mouse',
+      locksPointer: true,
+      view: (torso) => ({ mode: 'orbit', pose: orbitCamera.poseAround(torso) }),
+      placement: (torso) => (torso ? orbitCameraPlacement(orbitCamera.poseAround(torso)) : undefined),
+    },
+    arena: {
+      hint: 'Point to aim · WASD move · Space jump · Left/right mouse: tap to Punch, hold to Grab · Shift raise Hands · R respawn · C Orbit camera',
+      locksPointer: false,
+      view: () => ({
+        mode: 'arena',
+        yaw: cameraYaw(ARENA_CAMERA),
+        cursorRay: cursor ? view.rayThrough(cursor, ARENA_CAMERA) : undefined,
+        world: aimWorld(current, sim.arena),
+      }),
+      placement: () => ARENA_CAMERA,
+    },
+  };
+  const pointerLocked = () => document.pointerLockElement === view.canvas;
+
+  /** Show the mode's hint (hidden while the pointer is locked) and switch the Orbit camera's mouse look on or off. */
+  function showMode(mode: CameraMode): void {
+    const behaviour = modes[mode];
+    orbitCamera.setActive(behaviour.locksPointer);
+    if (!hint) return;
+    hint.textContent = behaviour.hint;
+    hint.toggleAttribute('hidden', behaviour.locksPointer && pointerLocked());
+  }
+  showMode(cameraMode.mode);
+
+  // Where the mode locks the pointer, Hands only answer once it is locked: the click that locks
+  // it isn't a reach. The Arena camera never locks it, so every click on the view counts.
+  const playerInput = createPlayerInput(window, view.canvas, () => !modes[cameraMode.mode].locksPointer || pointerLocked());
 
   const playerCommand = (): InputCommand => {
     const controls = playerInput.nextControls();
     const torso = playerTorso(current);
     // The player's Character is always in the sim; without it there is nothing to steer.
     if (!torso) return NO_INPUT;
-    return inputCommandFor({ mode: 'orbit', pose: orbitCamera.poseAround(torso) }, controls);
+    return inputCommandFor(modes[cameraMode.mode].view(torso), controls);
   };
+
+  const cameraFor: CameraFor = (torso) => modes[cameraMode.mode].placement(torso);
 
   startFixedTickLoop({
     tickRate: TICK_RATE,
@@ -73,7 +135,7 @@ async function main(): Promise<void> {
       previous = current;
       current = sim.snapshot();
     },
-    render: (alpha) => view.render(previous, current, alpha, orbitCamera.poseAround),
+    render: (alpha) => view.render(previous, current, alpha, cameraFor),
   });
 }
 

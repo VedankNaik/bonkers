@@ -147,3 +147,41 @@ describe('jumping', () => {
     expect(partPose(sim, 'jumper', 'pelvis').position.y).toBeLessThan(before);
   });
 });
+
+describe('facing the Aim point', () => {
+  const EAST: Vec3 = { x: 4, y: 1, z: 0 };
+
+  it('asked to face its Aim point, a standing Character turns toward it', async () => {
+    const sim = await standingCharacter('aimer');
+
+    stepFor(sim, 1.5 * ONE_SECOND, { aimer: { ...NO_INPUT, aimPoint: EAST, faceAimPoint: true } });
+
+    expect(facing(sim, 'aimer').x).toBeGreaterThan(0.9);
+  });
+
+  it('keeps facing the Aim point while walking another way, and stays upright', async () => {
+    const sim = await standingCharacter('aimer');
+    const aimEastWalkSouth: InputCommand = { ...NO_INPUT, move: { x: 0, y: 0, z: -1 }, aimPoint: EAST, faceAimPoint: true };
+    stepFor(sim, ONE_SECOND, { aimer: aimEastWalkSouth });
+
+    const start = partPose(sim, 'aimer', 'pelvis').position;
+    const posture = worstPostureOver(sim, 'aimer', ONE_SECOND, { aimer: aimEastWalkSouth });
+
+    // Facing the Aim point (within about 25 degrees) from where it now stands.
+    const pelvis = partPose(sim, 'aimer', 'pelvis').position;
+    const toAim = { x: EAST.x - pelvis.x, z: EAST.z - pelvis.z };
+    const toAimLength = Math.hypot(toAim.x, toAim.z);
+    const face = facing(sim, 'aimer');
+    expect((face.x * toAim.x + face.z * toAim.z) / toAimLength).toBeGreaterThan(Math.cos((25 * Math.PI) / 180));
+    expect(start.z - pelvis.z).toBeGreaterThan(0.8);
+    expect(posture.lowestHead).toBeGreaterThan(UPRIGHT_HEAD_HEIGHT);
+  });
+
+  it('without being asked, it ignores the Aim point and keeps facing the way it last moved', async () => {
+    const sim = await standingCharacter('aimer');
+
+    stepFor(sim, 1.5 * ONE_SECOND, { aimer: { ...NO_INPUT, aimPoint: EAST } });
+
+    expect(facing(sim, 'aimer').z).toBeGreaterThan(0.9);
+  });
+});
