@@ -81,3 +81,13 @@ export function stunOf(sim: Simulation, characterId: string) {
   const { stunMeter, stunned } = characterOf(sim, characterId);
   return { meter: stunMeter, stunned };
 }
+
+/** Horizontal direction a Character's pelvis faces (Characters are built facing +z), as a unit vector. */
+export function facing(sim: Simulation, characterId: string): Vec3 {
+  const q = partPose(sim, characterId, 'pelvis').rotation;
+  // Local +z rotated into world space, flattened.
+  const x = 2 * (q.x * q.z + q.w * q.y);
+  const z = 1 - 2 * (q.x * q.x + q.y * q.y);
+  const length = Math.hypot(x, z);
+  return { x: x / length, y: 0, z: z / length };
+}

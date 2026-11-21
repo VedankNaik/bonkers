@@ -1,21 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createSimulation, NO_INPUT, type InputCommand, type Simulation, type Vec3 } from './index';
-import { ONE_SECOND, partPose, stepFor, UPRIGHT_HEAD_HEIGHT, worstPostureOver } from './test-support';
+import { facing, ONE_SECOND, partPose, stepFor, UPRIGHT_HEAD_HEIGHT, worstPostureOver } from './test-support';
 
 const UPRIGHT_WHILE_MOVING = Math.cos((20 * Math.PI) / 180);
 
 function moving(move: Vec3): InputCommand {
   return { ...NO_INPUT, move };
-}
-
-/** Horizontal direction the pelvis faces (Characters are built facing +z), as a unit vector. */
-function facing(sim: Simulation, id: string): Vec3 {
-  const q = partPose(sim, id, 'pelvis').rotation;
-  // Local +z rotated into world space, flattened.
-  const x = 2 * (q.x * q.z + q.w * q.y);
-  const z = 1 - 2 * (q.x * q.x + q.y * q.y);
-  const length = Math.hypot(x, z);
-  return { x: x / length, y: 0, z: z / length };
 }
 
 async function standingCharacter(id: string) {

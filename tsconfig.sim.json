@@ -1,10 +1,10 @@
 {
-  "//": "The sim is headless (ADR 0002): no DOM lib, no Node or Vite types. Test files are excluded so they can use Vitest freely.",
+  "//": "The sim and NPCs are headless (ADR 0002): no DOM lib, no Node or Vite types. Test files are excluded so they can use Vitest freely.",
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2022"],
     "types": []
   },
-  "include": ["src/sim"],
-  "exclude": ["src/sim/**/*.test.ts"]
+  "include": ["src/sim", "src/npc"],
+  "exclude": ["src/sim/**/*.test.ts", "src/npc/**/*.test.ts"]
 }
