@@ -15,8 +15,9 @@ import { add, clampLength, isFiniteVec, length, localPoint, scale, sub, worldPoi
  * Tapped (released within the tap time), it Punches instead, never Grabbing: a much
  * stronger muscle first draws the Hand up to the chamber in front of the chin, then strikes
  * through the strike point, so the Punch flies in level over the chest rather than swinging
- * up into it. The strike point is the Aim point, or the centre of another Character's head
- * right by it (picked once, as the strike begins, and followed if it moves).
+ * up into it. The strike point is the head of another Character within reach and roughly
+ * where the Hand aims (picked once, as the strike begins, and followed if it moves), or else
+ * the Aim point.
  *
  * Raised (raise-hands), the Hand reaches up overhead instead of toward the Aim point, held or
  * not; only a held Hand Grabs, and a tap still Punches (up there). A Grab held while raised
@@ -45,11 +46,13 @@ const CHAMBER_FORWARD = 0.15;
 const CHAMBER_UP = 0.3;
 /** How far past its strike point a strike drives the Hand (m), so it is still driving forward when it lands. */
 const STRIKE_PAST = 0.2;
+/** How far from the shoulder (m) a head can be for a Punch to strike at it: a little past arm's reach. */
+const PUNCH_SEEK_RANGE = 1.2;
 /**
- * A head whose centre is this close to the Aim point (m) is struck at instead of the Aim
- * point: aiming at the neck or chin still lands on the head, aiming at the chest doesn't.
+ * How far off the line from the shoulder to the Aim point (radians) a head can be for a Punch
+ * to strike at it: wide enough that aiming at someone's chest still goes for their head.
  */
-const PUNCH_ASSIST_RADIUS = 0.35;
+const PUNCH_SEEK_CONE = (60 * Math.PI) / 180;
 /** Stiffness of the muscle swinging a Punch, for the arm's own mass (1/s^2). */
 const PUNCH_STIFFNESS = 1200;
 /** Damping of the Hand's movement relative to the torso while Punching (1/s). */
@@ -77,7 +80,7 @@ const GRAB_JOINT_DAMPING = 200;
 const GRAB_SLIP_DISTANCE = 0.25;
 /** Generic joint with no axes locked: all a Grab's holding force comes from its motors. */
 const NO_LOCKED_AXES = 0 as RAPIER.JointAxesMask;
-/** The identity rotation, for the aim assist's query ball. */
+/** The identity rotation, for the Punch's head-seeking query ball. */
 const NO_ROTATION: RAPIER.Rotation = { x: 0, y: 0, z: 0, w: 1 };
 
 export interface HandParts {
@@ -140,7 +143,7 @@ interface Grab {
 export function createHand(parts: HandParts): Hand {
   const { world, torso, upperArm, forearm, forearmCollider, shoulder, elbow, grabTargets } = parts;
   const armMass = upperArm.mass() + forearm.mass();
-  const assistArea = new RAPIER.Ball(PUNCH_ASSIST_RADIUS);
+  const seekArea = new RAPIER.Ball(PUNCH_SEEK_RANGE);
   let held = false;
   /** Whether the Hands are raised overhead this tick. */
   let raised = false;
@@ -204,7 +207,7 @@ export function createHand(parts: HandParts): Hand {
     pullHandTo(add(shoulderAt, clampLength(sub(aimPoint, shoulderAt), ARM_REACH)), shoulderAt, reachingMuscle(tuning), dt);
   }
 
-  /** A Punch's first moment: the Hand up to the chamber, in front of the chin. */
+  /** A Punch's first moment: the Hand up to the chamber, beside the chin. */
   function chamber(aimPoint: Vec3, tuning: Tuning, dt: number): void {
     const shoulderAt = worldPoint(torso, parts.shoulderOnTorso);
     const level = { x: aimPoint.x - shoulderAt.x, y: 0, z: aimPoint.z - shoulderAt.z };
@@ -213,24 +216,35 @@ export function createHand(parts: HandParts): Hand {
     pullHandTo(add(add(shoulderAt, forward), { x: 0, y: CHAMBER_UP, z: 0 }), shoulderAt, punchingMuscle(tuning), dt);
   }
 
-  /** The collider handle of another Character's head whose centre is nearest the Aim point, within the assist radius. */
-  function headNear(aimPoint: Vec3): number | undefined {
-    let nearest: { handle: number; distance: number } | undefined;
-    world.intersectionsWithShape(aimPoint, NO_ROTATION, assistArea, (collider) => {
+  /**
+   * The collider handle of the other Character's head within Punch range that lies closest to
+   * the line from the shoulder to the Aim point, inside the seek cone; undefined if there is none.
+   */
+  function headToStrike(aimPoint: Vec3): number | undefined {
+    const shoulderAt = worldPoint(torso, parts.shoulderOnTorso);
+    const toAim = sub(aimPoint, shoulderAt);
+    const toAimLength = length(toAim);
+    if (toAimLength === 0) return undefined;
+    let best: { handle: number; angle: number } | undefined;
+    world.intersectionsWithShape(shoulderAt, NO_ROTATION, seekArea, (collider) => {
       const what = grabTargets.get(collider);
       if (what?.kind !== 'character' || what.part !== 'head' || parts.isOwnCollider(collider)) return true;
-      const distance = length(sub(collider.translation(), aimPoint));
-      if (distance <= PUNCH_ASSIST_RADIUS && (!nearest || distance < nearest.distance)) nearest = { handle: collider.handle, distance };
+      const toHead = sub(collider.translation(), shoulderAt);
+      const toHeadLength = length(toHead);
+      if (toHeadLength === 0 || toHeadLength > PUNCH_SEEK_RANGE) return true;
+      const cos = (toHead.x * toAim.x + toHead.y * toAim.y + toHead.z * toAim.z) / (toHeadLength * toAimLength);
+      const angle = Math.acos(Math.min(1, Math.max(-1, cos)));
+      if (angle <= PUNCH_SEEK_CONE && (!best || angle < best.angle)) best = { handle: collider.handle, angle };
       return true;
     });
-    return nearest?.handle;
+    return best?.handle;
   }
 
   /** Where the strike drives at: the head picked as it began, if that head is still there, else the Aim point. */
   function strikePoint(aimPoint: Vec3): Vec3 {
     if (!striking) {
       striking = true;
-      struckHead = headNear(aimPoint);
+      struckHead = headToStrike(aimPoint);
     }
     const head = struckHead === undefined ? undefined : world.getCollider(struckHead);
     if (!head) return aimPoint;

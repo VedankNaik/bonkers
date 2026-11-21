@@ -99,10 +99,16 @@ describe('landing head Punches', () => {
     }
   });
 
-  it('aiming at the chest strikes the chest, not the head', async () => {
+  it("aiming roughly at someone, even at their chest, still Punches their head", async () => {
     const chest = 1.4;
     for (const gap of [0.6, 0.7]) {
-      expect(await fullestMeterFromOneTap(gap, TAP_TICKS, chest), `gap ${gap} m`).toBe(0);
+      expect(await fullestMeterFromOneTap(gap, TAP_TICKS, chest), `gap ${gap} m`).toBeGreaterThan(0);
+    }
+  });
+
+  it('up close, bodies almost touching, a Punch still lands on the head', async () => {
+    for (const gap of [0.45, 0.5]) {
+      expect(await fullestMeterFromOneTap(gap, TAP_TICKS, DUMMY_HEAD.y), `gap ${gap} m`).toBeGreaterThan(0);
     }
   });
 
