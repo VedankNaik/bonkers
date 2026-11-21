@@ -53,7 +53,8 @@ async function main(): Promise<void> {
   document.getElementById('status')?.remove();
   const view = createSceneView(document.body, sim.arena, { playerCharacterId: PLAYER_ID });
   createTuningPanel({ sim, addDummy, removeDummy, dummyCount: () => dummyIds.length });
-  const playerInput = createPlayerInput(window);
+  // In the Orbit camera, Hands only answer once the pointer is locked: the click that locks it isn't a reach.
+  const playerInput = createPlayerInput(window, view.canvas, () => document.pointerLockElement === view.canvas);
   const hint = document.getElementById('hint');
   const orbitCamera = createOrbitCamera(view.canvas, (locked) => hint?.toggleAttribute('hidden', locked));
 

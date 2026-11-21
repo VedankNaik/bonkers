@@ -11,16 +11,31 @@ const KEY_BINDINGS: Readonly<Record<string, ControlName>> = {
   KeyR: 'respawn',
 };
 
+/** MouseEvent.button: 0 is the main (left) button, 2 the secondary (right). */
+const MOUSE_BINDINGS: Readonly<Record<number, ControlName>> = {
+  0: 'leftHand',
+  2: 'rightHand',
+};
+
 export interface PlayerInput {
   /** What the player is holding for the next tick; call once per tick. */
   nextControls(): Controls;
 }
 
-/** Turns the keyboard into the player's per-tick controls (WASD, Space to jump, R to respawn). */
-export function createPlayerInput(target: Window): PlayerInput {
+/**
+ * Turns the keyboard and mouse into the player's per-tick controls (WASD, Space to jump,
+ * R to respawn; left and right mouse buttons, pressed on `canvas`, hold the left and right Hands).
+ * `handsActive` says whether a press on the canvas is aimed play; when it isn't (e.g. the click
+ * that locks the pointer for the Orbit camera), the press moves no Hand.
+ */
+export function createPlayerInput(target: Window, canvas: HTMLElement, handsActive: () => boolean): PlayerInput {
   const held = new Set<ControlName>();
   // A tap shorter than one tick still reaches the sim as one tick of the control.
   const pressedSinceLastTick = new Set<ControlName>();
+  const press = (control: ControlName) => {
+    held.add(control);
+    pressedSinceLastTick.add(control);
+  };
 
   target.addEventListener('keydown', (event) => {
     const control = KEY_BINDINGS[event.code];
@@ -28,14 +43,24 @@ export function createPlayerInput(target: Window): PlayerInput {
     if (control === undefined || event.target instanceof HTMLInputElement) return;
     // Space would otherwise press whatever button has focus (e.g. in the tuning panel).
     event.preventDefault();
-    held.add(control);
-    pressedSinceLastTick.add(control);
+    press(control);
   });
   target.addEventListener('keyup', (event) => {
     const control = KEY_BINDINGS[event.code];
     if (control !== undefined) held.delete(control);
   });
-  // Releasing keys while the window is unfocused never fires keyup.
+  // Presses start on the game's canvas (not the tuning panel); releases count anywhere.
+  canvas.addEventListener('mousedown', (event) => {
+    const control = MOUSE_BINDINGS[event.button];
+    if (control !== undefined && handsActive()) press(control);
+  });
+  target.addEventListener('mouseup', (event) => {
+    const control = MOUSE_BINDINGS[event.button];
+    if (control !== undefined) held.delete(control);
+  });
+  // The right button holds a Hand, so it must not open the context menu.
+  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+  // Releasing keys or buttons while the window is unfocused never fires keyup or mouseup.
   target.addEventListener('blur', () => held.clear());
 
   return {

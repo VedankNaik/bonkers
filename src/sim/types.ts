@@ -93,6 +93,13 @@ export interface Tuning {
   readonly stepDamping: number;
   /** Seconds a rung-out Character waits before respawning in the Sandbox. */
   readonly respawnDelay: number;
+  /**
+   * Strongest pull each Hand's arm makes toward where it reaches, in multiples of the
+   * Character's own weight. Above 0.5, two Hands can haul the Character up a ledge.
+   */
+  readonly reachForce: number;
+  /** Strongest pull each Grab withstands before it slips off, in multiples of the Character's own weight. */
+  readonly grabStrength: number;
 }
 
 /** A capsule's axis is its local y axis; halfHeight excludes the end caps. */
@@ -123,9 +130,26 @@ export interface BodyPartPose extends BodyPose {
   readonly part: BodyPartName;
 }
 
+/** What a Hand has hold of: one of a Character's body parts, or a piece of the Arena. */
+export type GrabTarget =
+  | { readonly kind: 'character'; readonly characterId: CharacterId; readonly part: BodyPartName }
+  | { readonly kind: 'arena'; readonly part: ArenaPartKind };
+
+/**
+ * What a Hand is doing.
+ * - idle: its button is not held; the arm hangs in the standing pose.
+ * - reaching: its button is held and it is extending toward the Aim point.
+ * - grabbing: it touched something while reaching and is holding on.
+ */
+export type HandSnapshot =
+  | { readonly state: 'idle' }
+  | { readonly state: 'reaching' }
+  | { readonly state: 'grabbing'; readonly grabbed: GrabTarget };
+
 export interface CharacterSnapshot {
   readonly id: CharacterId;
   readonly bodies: readonly BodyPartPose[];
+  readonly hands: Readonly<Record<HandSide, HandSnapshot>>;
 }
 
 /**

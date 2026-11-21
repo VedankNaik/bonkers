@@ -66,7 +66,7 @@ describe('Orbit camera input', () => {
     expect(aimHeight(0)).toBeGreaterThan(aimHeight(-0.5));
   });
 
-  it('passes jump and respawn through, and asks nothing of the Hands yet', () => {
+  it('passes jump and respawn through', () => {
     const command = inputCommandFor(orbit(), holding({ jump: true, respawn: true }));
 
     expect(command.jump).toBe(true);
@@ -74,5 +74,11 @@ describe('Orbit camera input', () => {
     expect(command.hands).toEqual({ left: false, right: false });
     expect(command.raiseHands).toBe(false);
     expect(inputCommandFor(orbit(), NO_CONTROLS)).toMatchObject({ jump: false, respawn: false, move: { x: 0, y: 0, z: 0 } });
+  });
+
+  it('the left and right mouse buttons hold the left and right Hands, together or apart', () => {
+    expect(inputCommandFor(orbit(), holding({ leftHand: true })).hands).toEqual({ left: true, right: false });
+    expect(inputCommandFor(orbit(), holding({ rightHand: true })).hands).toEqual({ left: false, right: true });
+    expect(inputCommandFor(orbit(), holding({ leftHand: true, rightHand: true })).hands).toEqual({ left: true, right: true });
   });
 });

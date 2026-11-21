@@ -1,11 +1,26 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { bodyPose } from './body-pose';
-import type { BodyPartName, BodyPartPose, BodyShape, CharacterId, CharacterSnapshot, InputCommand, Tuning, Vec3 } from './types';
+import type { GrabTargets } from './grab-targets';
+import { createHand, type Hand } from './hand';
+import { ANGULAR_AXES, createMotorisedJoint } from './joints';
+import type {
+  BodyPartName,
+  BodyPartPose,
+  BodyShape,
+  CharacterId,
+  CharacterSnapshot,
+  HandSide,
+  InputCommand,
+  Tuning,
+  Vec3,
+} from './types';
+import { sub } from './vec';
 
 /**
  * A Character's body (ADR 0001): jointed rigid bodies (capsules and a sphere),
  * with motorised joints pulling it toward the standing pose it is built in,
- * kept up by balance assist (pelvis spring + upright torques).
+ * kept up by balance assist (pelvis spring + upright torques). Its two Hands
+ * (see hand.ts) reach and Grab on their own.
  *
  * Built facing +z, so its left side is +x. All positions below are in the
  * standing pose, relative to the ground point between the feet.
@@ -39,6 +54,12 @@ const PARTS: Readonly<Record<BodyPartName, PartDef>> = {
 
 const PART_NAMES = Object.keys(PARTS) as BodyPartName[];
 
+const ARM_PARTS: Readonly<Record<HandSide, { readonly upperArm: BodyPartName; readonly forearm: BodyPartName }>> = {
+  left: { upperArm: 'leftUpperArm', forearm: 'leftForearm' },
+  right: { upperArm: 'rightUpperArm', forearm: 'rightForearm' },
+};
+const HAND_SIDES = Object.keys(ARM_PARTS) as HandSide[];
+
 const JOINTS: readonly JointDef[] = [
   { parent: 'pelvis', child: 'torso', anchor: { x: 0, y: 1.08, z: 0 } },
   { parent: 'torso', child: 'head', anchor: { x: 0, y: 1.82, z: 0 } },
@@ -59,21 +80,25 @@ const SPAWN_LIFT = 0.02;
 /** Mass per volume of every Character body part (kg/m^3). */
 export const CHARACTER_DENSITY = 400;
 const FRICTION = 0.8;
-/** How far above standing height the pelvis may be and still count as on the ground for a jump. */
-const JUMP_GROUND_MARGIN = 0.15;
+/** How far above standing height the pelvis may be with the feet still on the ground (to jump or walk). */
+const FEET_DOWN_MARGIN = 0.15;
 /** Movement inputs shorter than this count as standing still. */
 const MOVE_DEADZONE = 0.05;
-const ANGULAR_AXES = [RAPIER.JointAxis.AngX, RAPIER.JointAxis.AngY, RAPIER.JointAxis.AngZ] as const;
 
 export interface Character {
   /** Apply balance assist and act on one tick's input, for dt seconds; call before the world steps. */
   drive(input: InputCommand, tuning: Tuning, dt: number): void;
-  /** Push motor stiffness and damping into every joint (except the hips' swing axis, which stepping drives). */
+  /**
+   * Push motor stiffness and damping into every joint, except the hips' swing axis (which
+   * stepping drives) and the arms (which their Hands drive).
+   */
   applyMotorTuning(tuning: Tuning): void;
+  /** End any Grab either Hand has on the given Character (e.g. before that Character is destroyed). */
+  releaseGrabsOn(characterId: CharacterId): void;
   /** Pelvis centre: where the body is, for Ring-out and respawn spacing. */
   pelvisPosition(): Vec3;
   snapshot(): CharacterSnapshot;
-  /** Remove every body (and with them, colliders and joints) from the world. */
+  /** Remove every body (and with them, colliders, joints and Grabs) from the world. */
   destroy(): void;
 }
 
@@ -83,8 +108,8 @@ function isLeg(part: BodyPartName): part is LegName {
   return part === 'leftLeg' || part === 'rightLeg';
 }
 
-function sub(a: Vec3, b: Vec3): Vec3 {
-  return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };
+function isArm(part: BodyPartName): boolean {
+  return HAND_SIDES.some((side) => ARM_PARTS[side].upperArm === part || ARM_PARTS[side].forearm === part);
 }
 
 /** The movement input on the ground plane, no longer than 1: input is never trusted to be well-formed. */
@@ -107,8 +132,9 @@ function headingOf(part: RAPIER.RigidBody): number {
   return Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
 }
 
-export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3): Character {
+export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3, grabTargets: GrabTargets): Character {
   const bodies = new Map<BodyPartName, RAPIER.RigidBody>();
+  const colliders = new Map<BodyPartName, RAPIER.Collider>();
   const ownColliders = new Set<number>();
 
   for (const name of PART_NAMES) {
@@ -120,7 +146,9 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
       shape.kind === 'sphere' ? RAPIER.ColliderDesc.ball(shape.radius) : RAPIER.ColliderDesc.capsule(shape.halfHeight, shape.radius);
     const collider = world.createCollider(desc.setDensity(CHARACTER_DENSITY).setFriction(FRICTION), body);
     ownColliders.add(collider.handle);
+    grabTargets.add(collider, { kind: 'character', characterId: id, part: name });
     bodies.set(name, body);
+    colliders.set(name, collider);
   }
 
   const body = (name: BodyPartName): RAPIER.RigidBody => {
@@ -133,18 +161,15 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
   const joints = new Map<BodyPartName, RAPIER.SphericalImpulseJoint>();
   for (const { parent, child, anchor } of JOINTS) {
     const data = RAPIER.JointData.spherical(sub(anchor, PARTS[parent].center), sub(anchor, PARTS[child].center));
-    const { handle } = world.createImpulseJoint(data, body(parent), body(child), true);
-    // rapier3d-compat 0.21 returns spherical joints untyped (as generic joints), so its
-    // per-axis motor methods are missing; re-wrap the handle in the spherical joint class.
-    const joint = new RAPIER.SphericalImpulseJoint(world.impulseJoints.raw, world.bodies, handle);
+    const joint = createMotorisedJoint(world, data, body(parent), body(child));
     // Adjacent parts overlap at the joint; non-adjacent parts are laid out apart.
     joint.setContactsEnabled(false);
     for (const axis of ANGULAR_AXES) joint.configureMotorModel(axis, RAPIER.MotorModel.AccelerationBased);
     joints.set(child, joint);
   }
-  const hip = (leg: LegName): RAPIER.SphericalImpulseJoint => {
-    const joint = joints.get(leg);
-    if (!joint) throw new Error(`Character ${id} has no hip for ${leg}`);
+  const jointTo = (child: BodyPartName): RAPIER.SphericalImpulseJoint => {
+    const joint = joints.get(child);
+    if (!joint) throw new Error(`Character ${id} has no joint to its ${child}`);
     return joint;
   };
 
@@ -152,6 +177,34 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
   const torso = body('torso');
   let totalMass = 0;
   for (const b of bodies.values()) totalMass += b.mass();
+
+  const ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+  const isOwnCollider = (collider: RAPIER.Collider) => ownColliders.has(collider.handle);
+  const notOwnCollider = (collider: RAPIER.Collider) => !isOwnCollider(collider);
+
+  const createHandFor = (side: HandSide): Hand => {
+    const { upperArm, forearm } = ARM_PARTS[side];
+    const forearmCollider = colliders.get(forearm);
+    const forearmShape = PARTS[forearm].shape;
+    if (!forearmCollider || forearmShape.kind !== 'capsule') throw new Error(`Character ${id} has no ${forearm} capsule`);
+    const shoulderAnchor = JOINTS.find((joint) => joint.child === upperArm)?.anchor;
+    if (!shoulderAnchor) throw new Error(`Character ${id} has no shoulder for ${upperArm}`);
+    return createHand({
+      world,
+      torso,
+      upperArm: body(upperArm),
+      forearm: body(forearm),
+      forearmCollider,
+      shoulder: jointTo(upperArm),
+      elbow: jointTo(forearm),
+      shoulderOnTorso: sub(shoulderAnchor, PARTS.torso.center),
+      handOnForearm: { x: 0, y: -forearmShape.halfHeight, z: 0 },
+      characterWeight: totalMass * Math.abs(world.gravity.y),
+      grabTargets,
+      isOwnCollider,
+    });
+  };
+  const hands: Readonly<Record<HandSide, Hand>> = { left: createHandFor('left'), right: createHandFor('right') };
 
   /** The heading the Character turns to face: the way it last moved. Built facing +z. */
   let heading = 0;
@@ -163,23 +216,28 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
   /** Where the legs are in their stepping cycle (radians); 0 is legs together. */
   let stridePhase = 0;
 
-  const ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
-  const notOwnCollider = (collider: RAPIER.Collider) => !ownColliders.has(collider.handle);
-
-  /** Height of the ground under the pelvis, or undefined if it is out of the legs' reach. */
-  function groundBelowPelvis(): number | undefined {
-    const p = pelvis.translation();
-    ray.origin = p;
+  /** Height of the pelvis above the ground under it, or undefined if the ground is out of the legs' reach. */
+  function pelvisHeight(): number | undefined {
+    ray.origin = pelvis.translation();
     const maxDistance = STANDING_PELVIS_HEIGHT + GROUND_PROBE_MARGIN;
     const hit = world.castRay(ray, maxDistance, true, undefined, undefined, undefined, undefined, notOwnCollider);
-    return hit ? p.y - hit.timeOfImpact : undefined;
+    return hit?.timeOfImpact;
   }
 
-  /** Pelvis spring, ground drag and movement; all need ground within the legs' reach. */
+  /** Whether the feet are on (or just above) the ground, with the pelvis at this height above it. */
+  function feetDownAt(height: number): boolean {
+    return height <= STANDING_PELVIS_HEIGHT + FEET_DOWN_MARGIN;
+  }
+
+  /**
+   * Pelvis spring, ground drag and movement. The spring needs ground within the legs' reach;
+   * drag and movement stand in for the feet's friction, so they also need the feet on the ground.
+   * A Character lifted or thrown clear of the ground keeps its momentum.
+   */
   function applyPelvisAssist(move: Vec3, tuning: Tuning, dt: number): void {
-    const ground = groundBelowPelvis();
-    if (ground === undefined) return;
-    const error = ground + STANDING_PELVIS_HEIGHT - pelvis.translation().y;
+    const height = pelvisHeight();
+    if (height === undefined) return;
+    const error = STANDING_PELVIS_HEIGHT - height;
     const v = pelvis.linvel();
     // A spring toward standing height, scaled by the whole body's mass; the legs carry the rest.
     // Only ever pushes up, so it never glues the Character to the ground.
@@ -190,6 +248,7 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
     const push = tuning.moveForce;
     const impulse = totalMass * dt;
     pelvis.applyImpulse({ x: 0, y: lift * impulse, z: 0 }, true);
+    if (!feetDownAt(height)) return;
     // Horizontal forces act on pelvis and torso alike, so starting, stopping and turning
     // don't leave the upper body lagging behind and pitch the Character over.
     const half = impulse / 2;
@@ -245,17 +304,25 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
     stridePhase = moving ? (stridePhase + 2 * Math.PI * tuning.stepFrequency * dt) % (2 * Math.PI) : 0;
     const swing = moving ? speed * tuning.stepAngle * Math.sin(stridePhase) : 0;
     const { stepStiffness: k, stepDamping: c } = tuning;
-    hip('leftLeg').configureMotorPosition(RAPIER.JointAxis.AngX, swing, k, c);
-    hip('rightLeg').configureMotorPosition(RAPIER.JointAxis.AngX, -swing, k, c);
+    jointTo('leftLeg').configureMotorPosition(RAPIER.JointAxis.AngX, swing, k, c);
+    jointTo('rightLeg').configureMotorPosition(RAPIER.JointAxis.AngX, -swing, k, c);
   }
 
-  /** On a fresh jump press with feet on the ground, launch the whole body upward. */
+  /**
+   * On a fresh jump press, launch the whole body upward: off the ground, or else off the
+   * Arena a Hand has Grabbed, once per Grab (hanging from the ledge, a pull-up, a jump and a
+   * let go at its peak climbs back on: parent spec story 5, "recover from ledges").
+   */
   function jump(pressed: boolean, tuning: Tuning): void {
     const fresh = pressed && !jumpHeldLastTick;
     jumpHeldLastTick = pressed;
     if (!fresh) return;
-    const ground = groundBelowPelvis();
-    if (ground === undefined || pelvis.translation().y - ground > STANDING_PELVIS_HEIGHT + JUMP_GROUND_MARGIN) return;
+    const height = pelvisHeight();
+    if (height === undefined || !feetDownAt(height)) {
+      const pushers = HAND_SIDES.filter((side) => hands[side].canPushOffArena());
+      if (pushers.length === 0) return;
+      for (const side of pushers) hands[side].pushOffArena();
+    }
     for (const b of bodies.values()) b.applyImpulse({ x: 0, y: b.mass() * tuning.jumpSpeed, z: 0 }, true);
   }
 
@@ -271,15 +338,20 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
       applyTurnTorque(torso, tuning, dt);
       applyUprightTorque(torso, tuning, dt);
       applyUprightTorque(pelvis, tuning, dt);
+      for (const side of HAND_SIDES) hands[side].drive(input.hands[side], input.aimPoint, tuning, dt);
     },
 
     applyMotorTuning(tuning) {
       for (const [part, joint] of joints) {
         for (const axis of ANGULAR_AXES) {
-          if (isLeg(part) && axis === RAPIER.JointAxis.AngX) continue;
+          if (isArm(part) || (isLeg(part) && axis === RAPIER.JointAxis.AngX)) continue;
           joint.configureMotorPosition(axis, 0, tuning.motorStiffness, tuning.motorDamping);
         }
       }
+    },
+
+    releaseGrabsOn(characterId) {
+      for (const side of HAND_SIDES) hands[side].releaseIfGrabbing(characterId);
     },
 
     pelvisPosition() {
@@ -292,12 +364,14 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
         ...bodyPose(`${id}/${part}`, PARTS[part].shape, body(part)),
         part,
       }));
-      return { id, bodies: poses };
+      return { id, bodies: poses, hands: { left: hands.left.snapshot(), right: hands.right.snapshot() } };
     },
 
     destroy() {
+      for (const collider of colliders.values()) grabTargets.remove(collider);
       for (const b of bodies.values()) world.removeRigidBody(b);
       bodies.clear();
+      colliders.clear();
     },
   };
 }

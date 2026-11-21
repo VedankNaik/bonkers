@@ -1,0 +1,210 @@
+import { describe, expect, it } from 'vitest';
+import {
+  createSimulation,
+  NO_INPUT,
+  type HandSide,
+  type InputCommand,
+  type Simulation,
+  type SimulationConfig,
+  type Vec3,
+} from './index';
+import { handState, ONE_SECOND, partPose, stepFor, UPRIGHT_HEAD_HEIGHT } from './test-support';
+
+/** Holding the given Hands toward an Aim point. */
+function holding(aimPoint: Vec3, hands: readonly HandSide[]): InputCommand {
+  return { ...NO_INPUT, aimPoint, hands: { left: hands.includes('left'), right: hands.includes('right') } };
+}
+
+/** A grabber at the Arena's centre facing +z, with a Dummy standing just in front of it. */
+async function grabberFacingDummy() {
+  const sim = await createSimulation();
+  sim.addCharacter({ id: 'grabber', position: { x: 0, y: 0, z: 0 } });
+  sim.addCharacter({ id: 'dummy', position: { x: 0, y: 0, z: 0.9 } });
+  stepFor(sim, ONE_SECOND / 2);
+  return sim;
+}
+
+const DUMMY_CHEST: Vec3 = { x: 0, y: 1.4, z: 0.9 };
+
+describe('Grab', () => {
+  it('Hands are idle while their buttons are not held', async () => {
+    const sim = await grabberFacingDummy();
+
+    expect(handState(sim, 'grabber', 'left')).toEqual({ state: 'idle' });
+    expect(handState(sim, 'grabber', 'right')).toEqual({ state: 'idle' });
+  });
+
+  it('holding a Hand into another Character grabs it; releasing the button ends the Grab', async () => {
+    const sim = await grabberFacingDummy();
+
+    sim.step({ grabber: holding(DUMMY_CHEST, ['right']) });
+    expect(handState(sim, 'grabber', 'right').state).toBe('reaching');
+
+    stepFor(sim, ONE_SECOND, { grabber: holding(DUMMY_CHEST, ['right']) });
+    expect(handState(sim, 'grabber', 'right')).toMatchObject({
+      state: 'grabbing',
+      grabbed: { kind: 'character', characterId: 'dummy' },
+    });
+    expect(handState(sim, 'grabber', 'left')).toEqual({ state: 'idle' });
+
+    sim.step({ grabber: NO_INPUT });
+    expect(handState(sim, 'grabber', 'right')).toEqual({ state: 'idle' });
+  });
+
+  it('both Hands can hold at once, and a held Character is dragged along until released', async () => {
+    const sim = await grabberFacingDummy();
+    const bothHands = holding(DUMMY_CHEST, ['left', 'right']);
+    stepFor(sim, ONE_SECOND, { grabber: bothHands });
+    for (const side of ['left', 'right'] as const) {
+      expect(handState(sim, 'grabber', side)).toMatchObject({ state: 'grabbing', grabbed: { kind: 'character', characterId: 'dummy' } });
+    }
+
+    // Walk backward (away from the Dummy) while holding on, with the Aim point following along.
+    const dummyBefore = partPose(sim, 'dummy', 'pelvis').position;
+    for (let i = 0; i < 1.5 * ONE_SECOND; i++) {
+      const chest = partPose(sim, 'dummy', 'torso').position;
+      sim.step({ grabber: { ...holding(chest, ['left', 'right']), move: { x: 0, y: 0, z: -1 } } });
+    }
+    const dummyDragged = partPose(sim, 'dummy', 'pelvis').position;
+    expect(dummyBefore.z - dummyDragged.z).toBeGreaterThan(0.5);
+
+    // Let go and keep walking: the Dummy stays behind.
+    const grabberAtRelease = partPose(sim, 'grabber', 'pelvis').position;
+    stepFor(sim, 1.5 * ONE_SECOND, { grabber: { ...NO_INPUT, move: { x: 0, y: 0, z: -1 } } });
+    const grabberLater = partPose(sim, 'grabber', 'pelvis').position;
+    const dummyLater = partPose(sim, 'dummy', 'pelvis').position;
+    expect(grabberAtRelease.z - grabberLater.z).toBeGreaterThan(1);
+    expect(Math.abs(dummyLater.z - dummyDragged.z)).toBeLessThan(0.5);
+  });
+});
+
+describe('reaching', () => {
+  it('ignores a malformed Aim point rather than breaking the physics', async () => {
+    const sim = await grabberFacingDummy();
+
+    stepFor(sim, ONE_SECOND, { grabber: holding({ x: Number.NaN, y: 1, z: Number.POSITIVE_INFINITY }, ['left', 'right']) });
+
+    const hand = partPose(sim, 'grabber', 'rightForearm').position;
+    expect(Number.isFinite(hand.x) && Number.isFinite(hand.y) && Number.isFinite(hand.z)).toBe(true);
+    expect(partPose(sim, 'grabber', 'head').position.y).toBeGreaterThan(UPRIGHT_HEAD_HEIGHT);
+  });
+});
+
+describe('throwing', () => {
+  it('a Character lifted and carried keeps its momentum when let go: no boost, no sudden stop', async () => {
+    const sim = await grabberFacingDummy();
+    stepFor(sim, ONE_SECOND, { grabber: holding(DUMMY_CHEST, ['left', 'right']) });
+    // Lift the Dummy off its feet, then walk forward carrying it.
+    const overhead = () => {
+      const grabber = partPose(sim, 'grabber', 'torso').position;
+      return holding({ x: grabber.x, y: 2.6, z: grabber.z + 0.7 }, ['left', 'right']);
+    };
+    for (let i = 0; i < ONE_SECOND; i++) sim.step({ grabber: overhead() });
+    for (let i = 0; i < 1.5 * ONE_SECOND; i++) sim.step({ grabber: { ...overhead(), move: { x: 0, y: 0, z: 1 } } });
+    expect(handState(sim, 'grabber', 'left').state).toBe('grabbing');
+    const atRelease = partPose(sim, 'dummy', 'pelvis').position;
+
+    // Let go and stand still: the Dummy flies on ahead before landing.
+    let furthest = atRelease.z;
+    for (let i = 0; i < ONE_SECOND; i++) {
+      sim.step({ grabber: NO_INPUT });
+      furthest = Math.max(furthest, partPose(sim, 'dummy', 'pelvis').position.z);
+    }
+    expect(furthest - atRelease.z).toBeGreaterThan(0.7);
+  });
+});
+
+describe('hanging from the ledge', () => {
+  /**
+   * A Character hanging off the Arena's -z edge, facing the lip's outer face (Characters are
+   * built facing +z) with its feet below the platform top and both Hands Grabbing the lip.
+   */
+  async function hangingFromTheLip(config: SimulationConfig = {}) {
+    const sim = await createSimulation(config);
+    const edge = sim.arena.boxes.find((b) => b.kind === 'platform')?.halfExtents.z ?? 0;
+    sim.addCharacter({ id: 'hanger', position: { x: 0, y: -0.6, z: -edge - 0.45 } });
+    // Just inside the lip's outer face, near its top.
+    const hang = holding({ x: 0, y: 0.15, z: -edge + 0.1 }, ['left', 'right']);
+    const ringOuts = ringOutsDuring(sim, ONE_SECOND, hang);
+    return { sim, edge, hang, ringOuts };
+  }
+
+  function ringOutsDuring(sim: Simulation, ticks: number, input: InputCommand | (() => InputCommand)): number {
+    let ringOuts = 0;
+    for (let i = 0; i < ticks; i++) {
+      sim.step({ hanger: typeof input === 'function' ? input() : input });
+      ringOuts += sim.snapshot().events.filter((e) => e.kind === 'ringOut').length;
+    }
+    return ringOuts;
+  }
+
+  /** Aiming the Hands below the torso and out over the drop: pulls the body up toward the Hands. */
+  function pullingUp(sim: Simulation, outward: number): InputCommand {
+    const torso = partPose(sim, 'hanger', 'torso').position;
+    return holding({ x: torso.x, y: torso.y - 1.5, z: torso.z - outward }, ['left', 'right']);
+  }
+
+  /** Highest the pelvis rises above where it starts, over the given ticks after one jump press. */
+  function riseFromJump(sim: Simulation, hang: InputCommand, ticks: number): number {
+    const start = partPose(sim, 'hanger', 'pelvis').position.y;
+    let highest = start;
+    sim.step({ hanger: { ...hang, jump: true } });
+    for (let i = 0; i < ticks; i++) {
+      sim.step({ hanger: hang });
+      highest = Math.max(highest, partPose(sim, 'hanger', 'pelvis').position.y);
+    }
+    return highest - start;
+  }
+
+  it('a Character hanging from the lip below the edge is not rung out', async () => {
+    const { sim, edge, hang, ringOuts } = await hangingFromTheLip();
+
+    expect(ringOuts + ringOutsDuring(sim, 5 * ONE_SECOND, hang)).toBe(0);
+    for (const side of ['left', 'right'] as const) {
+      expect(handState(sim, 'hanger', side)).toEqual({ state: 'grabbing', grabbed: { kind: 'arena', part: 'lip' } });
+    }
+    // Hanging off the side, below the platform top.
+    const pelvis = partPose(sim, 'hanger', 'pelvis').position;
+    expect(pelvis.z).toBeLessThan(-edge);
+    expect(pelvis.y).toBeLessThan(0);
+  });
+
+  it('letting go of the lip drops the Character to a Ring-out', async () => {
+    const { sim } = await hangingFromTheLip();
+
+    expect(ringOutsDuring(sim, 3 * ONE_SECOND, NO_INPUT)).toBe(1);
+  });
+
+  it("a Grab weaker than the Character's weight slips off the lip", async () => {
+    const { sim, hang, ringOuts } = await hangingFromTheLip({ tuning: { grabStrength: 0.2 } });
+
+    expect(ringOuts + ringOutsDuring(sim, 3 * ONE_SECOND, hang)).toBe(1);
+  });
+
+  it('jumping while Grabbing the lip pushes the Character up off it, once per Grab', async () => {
+    const { sim, hang } = await hangingFromTheLip();
+
+    expect(riseFromJump(sim, hang, ONE_SECOND / 2)).toBeGreaterThan(0.25);
+    stepFor(sim, ONE_SECOND, { hanger: hang });
+    expect(riseFromJump(sim, hang, ONE_SECOND / 2)).toBeLessThan(0.1);
+  });
+
+  it('pulling up, jumping and letting go as the hips reach the edge climbs back onto the Arena', async () => {
+    const { sim, edge, ringOuts } = await hangingFromTheLip();
+    const towardArena = { x: 0, y: 0, z: 1 };
+
+    let climbRingOuts = ringOuts + ringOutsDuring(sim, 2 * ONE_SECOND, () => pullingUp(sim, 0.5));
+    // Jump and keep pulling until the hips come up level with the platform top (y = 0), then
+    // let go so the rest of the jump carries the body up over the lip, and walk in.
+    sim.step({ hanger: { ...pullingUp(sim, 0.8), jump: true, move: towardArena } });
+    for (let i = 0; i < ONE_SECOND && partPose(sim, 'hanger', 'pelvis').position.y < -0.1; i++) {
+      sim.step({ hanger: { ...pullingUp(sim, 0.8), move: towardArena } });
+    }
+    climbRingOuts += ringOutsDuring(sim, 2 * ONE_SECOND, { ...NO_INPUT, move: towardArena });
+
+    expect(climbRingOuts).toBe(0);
+    const pelvis = partPose(sim, 'hanger', 'pelvis').position;
+    expect(pelvis.z).toBeGreaterThan(-edge + 0.5);
+    expect(pelvis.y).toBeGreaterThan(0.6);
+  });
+});

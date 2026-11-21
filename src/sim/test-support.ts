@@ -1,5 +1,5 @@
 // Helpers shared by the sim's tests. They drive the sim only through its public interface.
-import { TICK_RATE, type BodyPartName, type InputsByCharacterId, type Simulation } from './index';
+import { TICK_RATE, type BodyPartName, type HandSide, type InputsByCharacterId, type Simulation } from './index';
 
 export const ONE_SECOND = TICK_RATE;
 
@@ -35,4 +35,11 @@ export function worstPostureOver(sim: Simulation, characterId: string, ticks: nu
     leastUpright = Math.min(leastUpright, torsoUprightness(sim, characterId));
   }
   return { lowestHead, leastUpright };
+}
+
+/** What one of a Character's Hands is doing. */
+export function handState(sim: Simulation, characterId: string, side: HandSide) {
+  const character = sim.snapshot().characters.find((c) => c.id === characterId);
+  if (!character) throw new Error(`no ${characterId} in snapshot`);
+  return character.hands[side];
 }

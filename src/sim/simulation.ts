@@ -2,6 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { buildArena, clearRespawnSpot, respawnPoint } from './arena';
 import { bodyPose } from './body-pose';
 import { CHARACTER_DENSITY, createCharacter, type Character } from './character';
+import { createGrabTargets } from './grab-targets';
 import { NO_INPUT } from './input';
 import type {
   CharacterId,
@@ -37,6 +38,8 @@ const DEFAULT_TUNING: Tuning = {
   stepStiffness: 1500,
   stepDamping: 60,
   respawnDelay: 2,
+  reachForce: 0.75,
+  grabStrength: 2,
 };
 
 let rapierReady: Promise<void> | undefined;
@@ -69,10 +72,14 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
   const world = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
   world.timestep = 1 / TICK_RATE;
 
+  const grabTargets = createGrabTargets();
   const arena = buildArena();
+  // The Arena hangs off one fixed body, so a Grab's joint has something to attach to.
+  const arenaBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
   for (const box of arena.boxes) {
     const { center: c, halfExtents: h } = box;
-    world.createCollider(RAPIER.ColliderDesc.cuboid(h.x, h.y, h.z).setTranslation(c.x, c.y, c.z));
+    const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(h.x, h.y, h.z).setTranslation(c.x, c.y, c.z), arenaBody);
+    grabTargets.add(collider, { kind: 'arena', part: box.kind });
   }
 
   const bodies: TrackedBody[] = (config.testBodies ?? []).map((spec) => {
@@ -91,7 +98,7 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
   let events: SimEvent[] = [];
 
   function spawnCharacter(id: CharacterId, feet: Vec3): Character {
-    const character = createCharacter(world, id, feet);
+    const character = createCharacter(world, id, feet, grabTargets);
     character.applyMotorTuning(tuning);
     return character;
   }
@@ -107,9 +114,15 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
     return spots;
   }
 
+  /** Let go of the Character in every other Character's Hands, then remove its bodies from the world. */
+  function destroyCharacter(entry: SandboxCharacter): void {
+    for (const other of characters.values()) if (other !== entry) other.character.releaseGrabsOn(entry.id);
+    entry.character.destroy();
+  }
+
   /** Rebuild the Character standing at rest at its respawn point, or the nearest clear spot. */
   function respawn(entry: SandboxCharacter): void {
-    entry.character.destroy();
+    destroyCharacter(entry);
     const spot = clearRespawnSpot(entry.respawnAt, occupiedSpots(entry));
     entry.character = spawnCharacter(entry.id, spot);
     entry.rungOutAtTick = undefined;
@@ -148,7 +161,7 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
     removeCharacter(id) {
       const entry = characters.get(id);
       if (!entry) throw new Error(`no Character with id ${id}`);
-      entry.character.destroy();
+      destroyCharacter(entry);
       characters.delete(id);
     },
 

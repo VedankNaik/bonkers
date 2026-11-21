@@ -38,6 +38,11 @@ const STEPPING_SLIDERS: readonly Slider[] = [
   ['stepDamping', 'hip damping', 200],
 ];
 
+const HAND_SLIDERS: readonly Slider[] = [
+  ['reachForce', 'reach force (× weight)', 3],
+  ['grabStrength', 'grab strength (× weight)', 6],
+];
+
 const SANDBOX_SLIDERS: readonly Slider[] = [['respawnDelay', 'respawn delay (s)', 10]];
 
 /**
@@ -62,6 +67,7 @@ export function createTuningPanel({ sim, addDummy, removeDummy, dummyCount }: Tu
   addSliders(gui.addFolder('Balance assist'), BALANCE_SLIDERS);
   addSliders(gui.addFolder('Movement'), MOVEMENT_SLIDERS);
   addSliders(gui.addFolder('Stepping'), STEPPING_SLIDERS);
+  addSliders(gui.addFolder('Hands'), HAND_SLIDERS);
   addSliders(gui.addFolder('Sandbox'), SANDBOX_SLIDERS);
 
   const dummies = gui.addFolder('Dummies');

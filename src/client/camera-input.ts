@@ -28,6 +28,9 @@ export interface Controls {
   readonly right: boolean;
   readonly jump: boolean;
   readonly respawn: boolean;
+  /** Mouse buttons: left holds the left Hand, right the right Hand. */
+  readonly leftHand: boolean;
+  readonly rightHand: boolean;
 }
 
 export const NO_CONTROLS: Controls = {
@@ -37,6 +40,8 @@ export const NO_CONTROLS: Controls = {
   right: false,
   jump: false,
   respawn: false,
+  leftHand: false,
+  rightHand: false,
 };
 
 /** How far past the orbit target, along the screen-centre ray, the Aim point lies. */
@@ -93,6 +98,7 @@ export function inputCommandFor(camera: CameraView, controls: Controls): InputCo
     move: cameraRelativeMove(yaw, controls),
     jump: controls.jump,
     respawn: controls.respawn,
+    hands: { left: controls.leftHand, right: controls.rightHand },
     aimPoint: pointAlong(target, cameraForward(yaw, pitch), AIM_REACH),
   };
 }
