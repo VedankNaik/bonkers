@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { createSimulation, type Simulation, type Vec3 } from '../sim';
-import { ballsToStun, facing, handState, handsGrabbing, ONE_SECOND, partPose, punching, stunOf } from '../sim/test-support';
+import { createSimulation, type Simulation, type SimulationConfig, type Vec3 } from '../sim';
+import {
+  ballsToStun,
+  facing,
+  handState,
+  handsGrabbing,
+  holding,
+  ONE_SECOND,
+  partPose,
+  punching,
+  stepFor,
+  stunOf,
+} from '../sim/test-support';
 import { createNpc, DEFAULT_NPC_TUNING, type Npc } from './index';
 
 /** Step the sim with the given NPCs choosing their own inputs from each tick's snapshot. */
@@ -306,6 +317,89 @@ describe('NPC going for a Ring-out', () => {
     }
     expect(punched).toBe(true);
     expect(grabbingDummy()).toBe(false);
+  });
+});
+
+/**
+ * A sim with a Character hanging off the Arena's -z edge at `x` along it, facing the lip's outer
+ * face (Characters are built facing +z), both Hands Grabbing the lip: held there by player input
+ * for `hangFor` (s) before an NPC takes over, so it takes over with the body still swinging, or
+ * not.
+ */
+async function hangingFromTheLip(x: number, hangFor: number, config: SimulationConfig = {}) {
+  const sim = await createSimulation(config);
+  const platform = sim.arena.boxes.find((b) => b.kind === 'platform');
+  if (!platform) throw new Error('the Arena has no platform');
+  const edge = platform.halfExtents.z;
+  sim.addCharacter({ id: 'npc', position: { x, y: -0.6, z: -edge - 0.45 } });
+  // Just inside the lip's outer face, near its top.
+  stepFor(sim, Math.round(hangFor * ONE_SECOND), { npc: holding({ x, y: 0.15, z: -edge + 0.1 }, ['left', 'right']) });
+  for (const side of ['left', 'right'] as const) {
+    expect(handState(sim, 'npc', side)).toEqual({ state: 'grabbing', grabbed: { kind: 'arena', part: 'lip' } });
+  }
+  return { sim, edge };
+}
+
+describe('NPC hanging from the lip', () => {
+  it('climbs back onto the Arena within about 10 s, from most places along the edge', async () => {
+    const starts = [
+      { x: -6, hangFor: 1 },
+      { x: -1, hangFor: 1.5 },
+      { x: 3, hangFor: 0.7 },
+      { x: 8, hangFor: 2 },
+    ];
+    let climbedBack = 0;
+    for (const [i, { x, hangFor }] of starts.entries()) {
+      const { sim, edge } = await hangingFromTheLip(x, hangFor);
+      const npc = createNpc(sim.arena, { characterId: 'npc', seed: 20 + i });
+      let rungOut = false;
+      let backOn = false;
+      for (let t = 0; t < 10 * ONE_SECOND && !rungOut && !backOn; t++) {
+        runNpcs(sim, [npc], 1);
+        rungOut = sim.snapshot().events.some((e) => e.kind === 'ringOut');
+        const pelvis = partPose(sim, 'npc', 'pelvis').position;
+        // Standing on the platform, in past the lip.
+        backOn = pelvis.z > -edge + 0.5 && pelvis.y > 0.6;
+      }
+      if (backOn) climbedBack++;
+    }
+    expect(climbedBack).toBeGreaterThanOrEqual(3);
+  });
+
+  it('with a jump too weak to climb back, it keeps trying while still Grabbing the lip, and never lets itself fall', async () => {
+    const { sim } = await hangingFromTheLip(0, 1, { tuning: { jumpSpeed: 2 } });
+    const npc = createNpc(sim.arena, { characterId: 'npc', seed: 30 });
+    const onTheLip = (side: 'left' | 'right') => {
+      const hand = handState(sim, 'npc', side);
+      return hand.state === 'grabbing' && hand.grabbed.kind === 'arena' && hand.grabbed.part === 'lip';
+    };
+
+    // Each try lifts its hips from hanging (well below the platform top) up near the top.
+    let tries = 0;
+    let hipsUp = false;
+    // Grabbing the lip afresh with one Hand while the other stays on it: readying another push off it.
+    let regrabs = 0;
+    const was = { left: true, right: true };
+    let rungOut = false;
+    for (let t = 0; t < 15 * ONE_SECOND; t++) {
+      runNpcs(sim, [npc], 1);
+      rungOut ||= sim.snapshot().events.some((e) => e.kind === 'ringOut');
+      const hips = partPose(sim, 'npc', 'pelvis').position.y;
+      if (!hipsUp && hips > -0.4) tries++;
+      if (hips > -0.4) hipsUp = true;
+      else if (hips < -0.9) hipsUp = false;
+      for (const [side, other] of [['left', 'right'], ['right', 'left']] as const) {
+        if (!was[side] && onTheLip(side) && onTheLip(other)) regrabs++;
+      }
+      was.left = onTheLip('left');
+      was.right = onTheLip('right');
+    }
+
+    expect(rungOut).toBe(false);
+    expect(tries).toBeGreaterThanOrEqual(2);
+    expect(regrabs).toBeGreaterThanOrEqual(1);
+    // Still Grabbing the lip.
+    expect(onTheLip('left') || onTheLip('right')).toBe(true);
   });
 });
 

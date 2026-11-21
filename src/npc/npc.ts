@@ -2,7 +2,6 @@ import {
   NO_INPUT,
   TICK_RATE,
   type Arena,
-  type BodyPartName,
   type CharacterId,
   type CharacterSnapshot,
   type HandSide,
@@ -10,6 +9,9 @@ import {
   type Snapshot,
   type Vec3,
 } from '../sim';
+import { partOf } from './body';
+import { createClimb } from './climb';
+import { platformOf } from './platform';
 import { between, seededRandom, type Random } from './random';
 
 /**
@@ -27,6 +29,8 @@ import { between, seededRandom, type Random } from './random';
  * Once its target is Stunned, or standing near the edge, it goes for a Ring-out: it steps up
  * from the side away from that edge, Grabs it with both Hands, lifts it, carries it to the edge
  * and lets go, then leaves it be for a moment rather than snatching it back.
+ * Hanging from the lip, climbing back on comes before all of that: it pulls itself up, jumps,
+ * and lets go at the top of the jump to land on the lip, trying again while still Grabbing it.
  * Its randomness is seeded, so a given seed always plays the same.
  */
 
@@ -148,10 +152,6 @@ export interface Npc {
 
 const STILL: Vec3 = { x: 0, y: 0, z: 0 };
 
-function partOf(character: CharacterSnapshot, part: BodyPartName): Vec3 | undefined {
-  return character.bodies.find((b) => b.part === part)?.position;
-}
-
 function horizontalGap(a: Vec3, b: Vec3): number {
   return Math.hypot(a.x - b.x, a.z - b.z);
 }
@@ -160,13 +160,6 @@ function horizontalGap(a: Vec3, b: Vec3): number {
 function stillInPlay(character: CharacterSnapshot): boolean {
   const pelvis = partOf(character, 'pelvis');
   return pelvis !== undefined && pelvis.y > FALLEN_HEIGHT;
-}
-
-/** Half the platform's size along x and z (m): its edges, measured from the Arena's centre. */
-function platformHalfSize(arena: Arena): { readonly x: number; readonly z: number } {
-  const platform = arena.boxes.find((box) => box.kind === 'platform');
-  if (!platform) throw new Error('an NPC needs an Arena with a platform to stand on');
-  return { x: platform.halfExtents.x, z: platform.halfExtents.z };
 }
 
 /**
@@ -228,7 +221,9 @@ export function createNpc(arena: Arena, { characterId, seed, tuning = () => DEFA
   const wobbleShare = between(personality, WOBBLE_SPREAD.min, WOBBLE_SPREAD.max);
   const aggressionShift = between(personality, -AGGRESSION_SPREAD, AGGRESSION_SPREAD);
   const glanceTicks = Math.round(GLANCE_TIME * TICK_RATE);
-  const half = platformHalfSize(arena);
+  const platform = platformOf(arena);
+  const { half } = platform;
+  const climb = createClimb(platform, random);
   /** The safe ground's half size: the NPC never walks out past it. */
   const safe = { x: half.x - EDGE_MARGIN, z: half.z - EDGE_MARGIN };
 
@@ -310,13 +305,6 @@ export function createNpc(arena: Arena, { characterId, seed, tuning = () => DEFA
     return keptOnSafeGround(myPelvis, toward);
   }
 
-  /** The way to the platform edge nearest a point: a unit vector along x or z. */
-  function towardNearestEdge(point: Vec3): Vec3 {
-    const toX = half.x - Math.abs(point.x);
-    const toZ = half.z - Math.abs(point.z);
-    return toX < toZ ? { x: Math.sign(point.x) || 1, y: 0, z: 0 } : { x: 0, y: 0, z: Math.sign(point.z) || 1 };
-  }
-
   /** Whether both of the NPC's Hands are Grabbing the given Character. */
   function holdingWithBothHands(me: CharacterSnapshot, characterId: CharacterId): boolean {
     return HAND_SIDES.every((side) => {
@@ -343,7 +331,7 @@ export function createNpc(arena: Arena, { characterId, seed, tuning = () => DEFA
    * it flies on over the lip, and leaving it be for a moment after.
    */
   function carryStep(myPelvis: Vec3, targetId: CharacterId, targetPelvis: Vec3): InputCommand {
-    carry = carry?.characterId === targetId ? carry : { characterId: targetId, out: towardNearestEdge(targetPelvis), liftedFor: 0 };
+    carry = carry?.characterId === targetId ? carry : { characterId: targetId, out: platform.towardNearestEdge(targetPelvis), liftedFor: 0 };
     const { out } = carry;
     const aimPoint = { x: myPelvis.x + out.x * CARRY_REACH, y: myPelvis.y + CARRY_HEIGHT, z: myPelvis.z + out.z * CARRY_REACH };
     carry.liftedFor++;
@@ -351,7 +339,7 @@ export function createNpc(arena: Arena, { characterId, seed, tuning = () => DEFA
       return { ...NO_INPUT, aimPoint, faceAimPoint: true, hands: BOTH_HANDS };
     }
     const alongOut = myPelvis.x * out.x + myPelvis.z * out.z;
-    const letGoAt = (out.x !== 0 ? half.x : half.z) - LET_GO_INSIDE_EDGE;
+    const letGoAt = platform.edgeAlong(out) - LET_GO_INSIDE_EDGE;
     if (alongOut >= letGoAt) {
       leftBe = { characterId: targetId, until: tick + Math.round(LEAVE_BE_TIME * TICK_RATE) };
       carry = undefined;
@@ -401,6 +389,13 @@ export function createNpc(arena: Arena, { characterId, seed, tuning = () => DEFA
       tick++;
 
       const me = latest.characters.find((c) => c.id === characterId);
+      // Hanging from the lip, climbing back on comes before anything else.
+      const climbing = me && climb.next(me);
+      if (climbing) {
+        punchRhythm.stop();
+        carry = undefined;
+        return climbing;
+      }
       // Gone over the edge (or not in the sim): nothing left to do but fall.
       const myPelvis = me && stillInPlay(me) ? partOf(me, 'pelvis') : undefined;
       if (!me || !myPelvis) {
@@ -435,7 +430,7 @@ export function createNpc(arena: Arena, { characterId, seed, tuning = () => DEFA
       if (ringOut && !backingOffEdge && targetTorso) {
         punchRhythm.stop();
         // From the side away from its nearest edge, so that once held it is between the NPC and that edge.
-        const out = towardNearestEdge(targetPelvis);
+        const out = platform.towardNearestEdge(targetPelvis);
         const standAt = { x: targetTorso.x - out.x * GRAB_FROM_BEHIND, y: targetTorso.y, z: targetTorso.z - out.z * GRAB_FROM_BEHIND };
         return { ...NO_INPUT, aimPoint: aimAt(targetTorso), faceAimPoint: true, move: stepUpTo(myPelvis, standAt), hands: BOTH_HANDS };
       }
