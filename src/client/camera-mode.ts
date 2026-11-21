@@ -3,12 +3,18 @@
  * choice is remembered per browser.
  */
 
+import { isGameKeyPress } from './keys';
+
 export type CameraMode = 'orbit' | 'arena';
 
 const STORAGE_KEY = 'bonkers.cameraMode';
 
 export interface CameraModeSwitch {
   readonly mode: CameraMode;
+  /** Show a mode for now (Simulation mode's Arena camera), without remembering it or calling onChange. */
+  show(mode: CameraMode): void;
+  /** The mode last chosen with C (or remembered from an earlier visit). */
+  readonly chosen: CameraMode;
 }
 
 /** The remembered mode, or the Orbit camera if none is remembered (or storage is unavailable). */
@@ -28,23 +34,26 @@ function remember(mode: CameraMode): void {
   }
 }
 
-/** Whether a key press landed in something the player types into (a tuning panel field, say). */
-function isEditable(target: EventTarget | null): boolean {
-  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
-}
-
 /** Starts in the remembered mode; each press of C (unmodified, not typing in a field) switches and calls onChange. */
 export function createCameraModeSwitch(target: Window, onChange: (mode: CameraMode) => void): CameraModeSwitch {
-  let mode = rememberedMode();
+  let chosen = rememberedMode();
+  let mode = chosen;
   target.addEventListener('keydown', (event) => {
-    if (event.code !== 'KeyC' || event.repeat || event.ctrlKey || event.metaKey || event.altKey || isEditable(event.target)) return;
-    mode = mode === 'orbit' ? 'arena' : 'orbit';
-    remember(mode);
+    if (!isGameKeyPress(event, 'KeyC')) return;
+    chosen = mode === 'orbit' ? 'arena' : 'orbit';
+    mode = chosen;
+    remember(chosen);
     onChange(mode);
   });
   return {
     get mode() {
       return mode;
+    },
+    get chosen() {
+      return chosen;
+    },
+    show(next) {
+      mode = next;
     },
   };
 }

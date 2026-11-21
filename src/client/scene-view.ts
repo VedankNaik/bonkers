@@ -26,7 +26,7 @@ export interface SceneViewOptions {
   readonly playerCharacterId: CharacterId;
 }
 
-/** Where to put the camera, given the player's interpolated torso (undefined if it isn't in the snapshot). */
+/** Where to put the camera, given the focus Character's interpolated torso (undefined if it isn't in the snapshot). */
 export type CameraFor = (torso: InterpolatedPose | undefined) => CameraPlacement | undefined;
 
 /** A point on the canvas in normalised device coordinates: -1 to 1 across and up. */
@@ -38,8 +38,11 @@ export interface ScreenPoint {
 export interface SceneView {
   /** The canvas drawn into; the Orbit camera locks the pointer to it. */
   readonly canvas: HTMLCanvasElement;
-  /** Draw bodies interpolated between two consecutive snapshots, from wherever cameraFor places the camera. */
-  render(previous: Snapshot, current: Snapshot, alpha: number, cameraFor: CameraFor): void;
+  /**
+   * Draw bodies interpolated between two consecutive snapshots, from wherever cameraFor places the
+   * camera around the focus Character (the player's, unless watching another).
+   */
+  render(previous: Snapshot, current: Snapshot, alpha: number, cameraFor: CameraFor, focusId: CharacterId): void;
   /** Where a mouse event over the canvas is, as a screen point. */
   screenPointOf(event: MouseEvent): ScreenPoint;
   /** The ray from a camera at `placement` through a point on the canvas. */
@@ -167,8 +170,8 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
   return {
     canvas: renderer.domElement,
 
-    render(previous, current, alpha, cameraFor) {
-      let playerTorso: InterpolatedPose | undefined;
+    render(previous, current, alpha, cameraFor, focusId) {
+      let focusTorso: InterpolatedPose | undefined;
       const previousById = new Map(allBodies(previous).map(({ body }) => [body.id, body]));
       // A respawned Character jumped there this tick; don't draw it sweeping up from below.
       const respawned = new Set(current.events.filter((e) => e.kind === 'respawn').map((e) => e.characterId));
@@ -180,9 +183,9 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
         const mesh = meshFor(body, material, part);
         mesh.position.set(pose.position.x, pose.position.y, pose.position.z);
         mesh.quaternion.set(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);
-        if (characterId === playerCharacterId && part === 'torso') playerTorso = pose;
+        if (characterId === focusId && part === 'torso') focusTorso = pose;
       }
-      const placement = cameraFor(playerTorso);
+      const placement = cameraFor(focusTorso);
       if (placement) place(camera, placement);
       for (const [id, mesh] of bodyMeshes) {
         if (seen.has(id)) continue;

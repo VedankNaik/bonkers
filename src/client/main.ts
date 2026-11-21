@@ -7,7 +7,9 @@ import { startFixedTickLoop } from './fixed-tick-loop';
 import { createOrbitCamera } from './orbit-camera';
 import { createPlayerInput } from './player-input';
 import { createSceneView, type CameraFor, type ScreenPoint } from './scene-view';
-import { createTuningPanel } from './tuning-panel';
+import { createTuningPanel, type Editable } from './tuning-panel';
+import { isGameKeyPress } from './keys';
+import { createSimulationMode, DEFAULT_NPC_TUNING, type NpcTuning } from '../npc';
 
 const PLAYER_ID: CharacterId = 'player';
 const PLAYER_SPAWN: Vec3 = { x: 0, y: 0, z: 0 };
@@ -27,7 +29,7 @@ function dummySpawn(index: number): Vec3 {
   return { x: Math.sin(angle) * ring, y: 0, z: Math.cos(angle) * ring };
 }
 
-/** The player Character's torso in a snapshot: what the Orbit camera follows. */
+/** The player Character's torso in a snapshot: what the player's camera views are built around. */
 function playerTorso(snapshot: Snapshot) {
   return snapshot.characters.find((c) => c.id === PLAYER_ID)?.bodies.find((b) => b.part === 'torso');
 }
@@ -46,7 +48,7 @@ interface CameraModeBehaviour {
   readonly locksPointer: boolean;
   /** The camera, for translating this tick's controls into an input command. */
   view(torso: Pick<BodyPose, 'position'>): CameraView;
-  /** Where to draw from, given the player's interpolated torso (undefined if it is missing). */
+  /** Where to draw from, given the focus Character's interpolated torso (undefined if it is missing). */
   placement(torso: Pick<BodyPose, 'position'> | undefined): CameraPlacement | undefined;
 }
 
@@ -73,12 +75,22 @@ async function main(): Promise<void> {
 
   document.getElementById('status')?.remove();
   const view = createSceneView(document.body, sim.arena, { playerCharacterId: PLAYER_ID });
-  createTuningPanel({ sim, addDummy, removeDummy, dummyCount: () => dummyIds.length });
+  // Simulation mode: every Dummy fights as an NPC, and the player can hand their own Character over too.
+  const npcTuning: Editable<NpcTuning> = { ...DEFAULT_NPC_TUNING };
+  const simulationMode = createSimulationMode(sim.arena, { playerId: PLAYER_ID, npcTuning: () => npcTuning });
+  /** While watching (handed over), the Character the Orbit camera follows; undefined for the Arena camera. */
+  let followId: CharacterId | undefined;
+
+  createTuningPanel({ sim, npcTuning, addDummy, removeDummy, dummyCount: () => dummyIds.length });
   const hint = document.getElementById('hint');
   // The Orbit camera's Aim point is under the screen centre: mark it while looking around.
   const crosshair = document.getElementById('crosshair');
-  const cameraMode = createCameraModeSwitch(window, showMode);
-  const orbitCamera = createOrbitCamera(view.canvas, () => showMode(cameraMode.mode));
+  const cameraMode = createCameraModeSwitch(window, () => {
+    // Choosing a camera while following someone stops following.
+    followId = undefined;
+    refresh();
+  });
+  const orbitCamera = createOrbitCamera(view.canvas, () => refresh());
 
   // Where the cursor last was over the view, for the Arena camera's Aim point. Kept when the
   // cursor leaves, so a held Hand doesn't swing off toward the Arena's centre.
@@ -105,44 +117,84 @@ async function main(): Promise<void> {
     },
   };
   const pointerLocked = () => document.pointerLockElement === view.canvas;
+  /** The camera in use: the Orbit camera while following someone, else the player's choice. */
+  const viewMode = (): CameraMode => (followId === undefined ? cameraMode.mode : 'orbit');
+
+  /** What Simulation mode adds to the controls hint. */
+  function simulationHint(): string {
+    if (!simulationMode.on) return 'B Simulation mode';
+    const handOver = simulationMode.playerHandedOver ? 'N take your Character back · F follow next' : 'N let an NPC play you';
+    return `Simulation mode: NPCs fight · B leave · ${handOver}`;
+  }
 
   /**
-   * Switch the Orbit camera's mouse look on or off, and show the mode's hint (while the pointer
-   * is free) or the crosshair (while it is locked).
+   * Switch the Orbit camera's mouse look on or off, and show the hint (while the pointer is free)
+   * or the crosshair (while it is locked).
    */
-  function showMode(mode: CameraMode): void {
-    const behaviour = modes[mode];
+  function refresh(): void {
+    const behaviour = modes[viewMode()];
     orbitCamera.setActive(behaviour.locksPointer);
     const lookingAround = behaviour.locksPointer && pointerLocked();
     crosshair?.toggleAttribute('hidden', !lookingAround);
     if (!hint) return;
-    hint.textContent = behaviour.hint;
+    hint.textContent = `${simulationHint()} · ${behaviour.hint}`;
     hint.toggleAttribute('hidden', lookingAround);
   }
-  showMode(cameraMode.mode);
+  refresh();
+
+  window.addEventListener('keydown', (event) => {
+    if (isGameKeyPress(event, 'KeyB')) {
+      // Into Simulation mode on the Arena camera; out of it (the player's Character back), on the
+      // camera the player has chosen, which entering didn't change.
+      if (!simulationMode.on) {
+        simulationMode.setOn(true);
+        cameraMode.show('arena');
+      } else {
+        simulationMode.setOn(false);
+        followId = undefined;
+        cameraMode.show(cameraMode.chosen);
+      }
+    } else if (isGameKeyPress(event, 'KeyN') && simulationMode.on) {
+      simulationMode.setPlayerHandedOver(!simulationMode.playerHandedOver);
+      if (!simulationMode.playerHandedOver) followId = undefined;
+    } else if (isGameKeyPress(event, 'KeyF') && simulationMode.playerHandedOver) {
+      // Follow the next Character in turn, then back to the Arena camera.
+      const ids = current.characters.map((c) => c.id);
+      const next = followId === undefined ? 0 : ids.indexOf(followId) + 1;
+      followId = ids[next];
+    } else {
+      return;
+    }
+    refresh();
+  });
 
   // Where the mode locks the pointer, Hands only answer once it is locked: the click that locks
   // it isn't a reach. The Arena camera never locks it, so every click on the view counts.
-  const playerInput = createPlayerInput(window, view.canvas, () => !modes[cameraMode.mode].locksPointer || pointerLocked());
+  const playerInput = createPlayerInput(window, view.canvas, () => !modes[viewMode()].locksPointer || pointerLocked());
 
   const playerCommand = (): InputCommand => {
     const controls = playerInput.nextControls();
     const torso = playerTorso(current);
     // The player's Character is always in the sim; without it there is nothing to steer.
     if (!torso) return NO_INPUT;
-    return inputCommandFor(modes[cameraMode.mode].view(torso), controls);
+    return inputCommandFor(modes[viewMode()].view(torso), controls);
   };
 
-  const cameraFor: CameraFor = (torso) => modes[cameraMode.mode].placement(torso);
+  const cameraFor: CameraFor = (torso) => modes[viewMode()].placement(torso);
 
   startFixedTickLoop({
     tickRate: TICK_RATE,
     tick: () => {
-      sim.step({ [PLAYER_ID]: playerCommand() });
+      sim.step(simulationMode.inputs(current, playerCommand()));
       previous = current;
       current = sim.snapshot();
+      // The followed Character was removed: back to the Arena camera.
+      if (followId !== undefined && !current.characters.some((c) => c.id === followId)) {
+        followId = undefined;
+        refresh();
+      }
     },
-    render: (alpha) => view.render(previous, current, alpha, cameraFor),
+    render: (alpha) => view.render(previous, current, alpha, cameraFor, followId ?? PLAYER_ID),
   });
 }
 

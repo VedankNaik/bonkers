@@ -1,8 +1,14 @@
 import GUI from 'lil-gui';
+import type { NpcTuning } from '../npc';
 import type { Simulation, Tuning } from '../sim';
+
+/** A writable copy of a read-only record, for the panel to edit in place. */
+export type Editable<T> = { -readonly [K in keyof T]: T[K] };
 
 export interface TuningPanelOptions {
   readonly sim: Simulation;
+  /** The NPC tuning NPCs read every tick; the panel edits it in place. */
+  readonly npcTuning: Editable<NpcTuning>;
   readonly addDummy: () => void;
   readonly removeDummy: () => void;
   /** Current number of Dummies, shown in the panel. */
@@ -55,13 +61,14 @@ const SANDBOX_SLIDERS: readonly Slider[] = [['respawnDelay', 'respawn delay (s)'
 
 /**
  * Developer-only tuning panel, kept apart from any player-facing UI so it can
- * be hidden or removed later. Every change goes through the sim's tuning
- * interface and applies to running Characters immediately.
+ * be hidden or removed later. Every change to the sim's Tuning goes through its tuning
+ * interface and applies to running Characters immediately; NPC tuning is edited in place on the
+ * object NPCs read every tick, so it applies immediately too.
  */
-export function createTuningPanel({ sim, addDummy, removeDummy, dummyCount }: TuningPanelOptions): GUI {
+export function createTuningPanel({ sim, npcTuning, addDummy, removeDummy, dummyCount }: TuningPanelOptions): GUI {
   const gui = new GUI({ title: 'Tuning (dev)' });
   // lil-gui edits this copy in place; each edit is forwarded to the sim.
-  const values: { -readonly [K in keyof Tuning]: Tuning[K] } = { ...sim.tuning };
+  const values: Editable<Tuning> = { ...sim.tuning };
 
   const addSliders = (folder: GUI, sliders: readonly Slider[]) => {
     for (const [key, label, max] of sliders) {
@@ -78,6 +85,12 @@ export function createTuningPanel({ sim, addDummy, removeDummy, dummyCount }: Tu
   addSliders(gui.addFolder('Hands'), HAND_SLIDERS);
   addSliders(gui.addFolder('Stun'), STUN_SLIDERS);
   addSliders(gui.addFolder('Sandbox'), SANDBOX_SLIDERS);
+
+  // NPCs read their tuning every tick, so editing it in place applies at once.
+  const npcs = gui.addFolder('NPCs (Simulation mode)');
+  npcs.add(npcTuning, 'aggression', 0, 1).name('aggression');
+  npcs.add(npcTuning, 'reactionTime', 0, 0.6).name('reaction time (s)');
+  npcs.add(npcTuning, 'aimWobble', 0, 0.3).name('aim wobble (m, lower aims truer)');
 
   const dummies = gui.addFolder('Dummies');
   const actions = {

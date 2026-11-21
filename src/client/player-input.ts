@@ -1,4 +1,5 @@
 import { NO_CONTROLS, type Controls } from './camera-input';
+import { isEditable } from './keys';
 
 type ControlName = keyof Controls;
 
@@ -43,7 +44,7 @@ export function createPlayerInput(target: Window, canvas: HTMLElement, handsActi
   target.addEventListener('keydown', (event) => {
     const control = KEY_BINDINGS[event.code];
     // Typing into a tuning panel field is not playing.
-    if (control === undefined || event.target instanceof HTMLInputElement) return;
+    if (control === undefined || isEditable(event.target)) return;
     // Space would otherwise press whatever button has focus (e.g. in the tuning panel).
     event.preventDefault();
     press(control);

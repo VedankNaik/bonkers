@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createSimulation, type Simulation, type Vec3 } from '../sim';
 import { ballsToStun, facing, handState, handsGrabbing, ONE_SECOND, partPose, punching, stunOf } from '../sim/test-support';
-import { createNpc, type Npc } from './index';
+import { createNpc, DEFAULT_NPC_TUNING, type Npc } from './index';
 
 /** Step the sim with the given NPCs choosing their own inputs from each tick's snapshot. */
 function runNpcs(sim: Simulation, npcs: readonly Npc[], ticks: number): void {
@@ -22,17 +22,24 @@ describe('NPC', () => {
     sim.addCharacter({ id: 'dummy', position: { x: 4, y: 0, z: 2 } });
     const npc = createNpc(sim.arena, { characterId: 'npc', seed: 1 });
 
-    runNpcs(sim, [npc], 5 * ONE_SECOND);
+    runNpcs(sim, [npc], 4 * ONE_SECOND);
+    // Facing it, on average over a second (its Punches twist it about a little).
+    let facingIt = 0;
+    for (let i = 0; i < ONE_SECOND; i++) {
+      runNpcs(sim, [npc], 1);
+      const face = facing(sim, 'npc');
+      const from = partPose(sim, 'npc', 'pelvis').position;
+      const to = partPose(sim, 'dummy', 'pelvis').position;
+      facingIt += (face.x * (to.x - from.x) + face.z * (to.z - from.z)) / horizontalGap(from, to) / ONE_SECOND;
+    }
 
     const npcAt = partPose(sim, 'npc', 'pelvis').position;
     const dummyAt = partPose(sim, 'dummy', 'pelvis').position;
     // Close enough to fight, not walking into it.
     expect(horizontalGap(npcAt, dummyAt)).toBeGreaterThan(0.45);
     expect(horizontalGap(npcAt, dummyAt)).toBeLessThan(1);
-    // Facing it, within about 30 degrees.
-    const face = facing(sim, 'npc');
-    const toDummy = { x: dummyAt.x - npcAt.x, z: dummyAt.z - npcAt.z };
-    expect((face.x * toDummy.x + face.z * toDummy.z) / Math.hypot(toDummy.x, toDummy.z)).toBeGreaterThan(Math.cos(Math.PI / 6));
+    // Within about 30 degrees.
+    expect(facingIt).toBeGreaterThan(Math.cos(Math.PI / 6));
   });
 
   it('placed near the edge, it soon moves back toward the centre', async () => {
@@ -299,5 +306,41 @@ describe('NPC going for a Ring-out', () => {
     }
     expect(punched).toBe(true);
     expect(grabbingDummy()).toBe(false);
+  });
+});
+
+describe('NPC tuning', () => {
+  /** Punches an NPC throws at a Dummy in front of it over `ticks`, with its aggression set by `aggression()` each tick. */
+  async function punchesThrown(aggression: (tick: number) => number, ticks: number, from = 0): Promise<number> {
+    const sim = await createSimulation();
+    sim.addCharacter({ id: 'npc', position: { x: 0, y: 0, z: 0 } });
+    sim.addCharacter({ id: 'dummy', position: { x: 0, y: 0, z: 0.65 } });
+    let tick = 0;
+    const npc = createNpc(sim.arena, {
+      characterId: 'npc',
+      seed: 3,
+      tuning: () => ({ ...DEFAULT_NPC_TUNING, aggression: aggression(tick) }),
+    });
+    let thrown = 0;
+    const was = { left: 'idle', right: 'idle' };
+    for (; tick < ticks; tick++) {
+      runNpcs(sim, [npc], 1);
+      for (const side of ['left', 'right'] as const) {
+        const state = handState(sim, 'npc', side).state;
+        if (tick >= from && state === 'punching' && was[side] !== 'punching') thrown++;
+        was[side] = state;
+      }
+    }
+    return thrown;
+  }
+
+  it('a more aggressive NPC Punches faster, and turning it up mid-fight takes effect at once', async () => {
+    const calm = await punchesThrown(() => 0, 4 * ONE_SECOND);
+    const fierce = await punchesThrown(() => 1, 4 * ONE_SECOND);
+    expect(fierce).toBeGreaterThan(calm * 1.5);
+
+    // Calm for 2 s, then fierce: the last 2 s look like the fierce NPC's.
+    const turnedUp = await punchesThrown((tick) => (tick < 2 * ONE_SECOND ? 0 : 1), 4 * ONE_SECOND, 2 * ONE_SECOND);
+    expect(turnedUp).toBeGreaterThan((calm / 2) * 1.5);
   });
 });

@@ -48,10 +48,12 @@ const EDGE_MARGIN = 1.5;
 const EDGE_EASE_DISTANCE = 1.2;
 /** Having strayed past the safe line, the NPC walks back until it is this far inside it (m). */
 const BACK_INSIDE = 0.5;
-/** Range of reaction times (s) an NPC is given: how old its picture of other Characters is. */
-const REACTION_TIME = { min: 0.15, max: 0.3 } as const;
-/** How far (m) the NPC's aim wobbles off what it aims at, along each axis. */
-const AIM_WOBBLE = 0.08;
+/** Each NPC's reaction time is the tuned one times a share in this range, so NPCs vary. */
+const REACTION_SPREAD = { min: 0.68, max: 1.36 } as const;
+/** Each NPC's aim wobble is the tuned one times a share in this range. */
+const WOBBLE_SPREAD = { min: 0.75, max: 1.25 } as const;
+/** Each NPC's aggression is the tuned one give or take this much. */
+const AGGRESSION_SPREAD = 0.1;
 /** How often (s) the NPC's aim wobble changes: each glance lands somewhere slightly different. */
 const GLANCE_TIME = 0.35;
 /** How often (s) the NPC reconsiders which Character to go after... */
@@ -62,15 +64,33 @@ const RETHINK_SPREAD = 0.2;
 const FALLEN_HEIGHT = -1;
 /** Within this distance between pelvises (m) the target is in reach: the NPC Punches. */
 const PUNCH_RANGE = 1.1;
-/** Time (s) from one Punch to the next: two to three a second, like a player tapping. */
+/**
+ * Time (s) from one Punch to the next at middling aggression: two to three a second, like a
+ * player tapping. Fully aggressive halves it; not at all aggressive makes it half as long again.
+ */
 const PUNCH_INTERVAL = { min: 0.33, max: 0.5 } as const;
 /** How long (s) a Punch's tap holds the button: a quick click, well inside the sim's tap time, so never a Grab. */
 const TAP_TIME = { min: 0.05, max: 0.1 } as const;
 const HAND_SIDES: readonly HandSide[] = ['left', 'right'];
 /** No Hand buttons held. */
 const NO_HANDS: Readonly<Record<HandSide, boolean>> = { left: false, right: false };
-/** With its own Stun meter this full, the NPC backs off from its target to let it drain... */
-const BACK_OFF_AT = 0.4;
+/**
+ * With its own Stun meter this full, the NPC backs off from its target to let it drain: from
+ * 0.2 not at all aggressive to 0.6 fully aggressive (0.4 middling)...
+ */
+const BACK_OFF_AT = { calm: 0.2, fierce: 0.6 } as const;
+/**
+ * How long between its Punches, as a share of PUNCH_INTERVAL: half as long again not at all
+ * aggressive, half as long fully aggressive (1 middling).
+ */
+const PUNCH_TEMPO = { calm: 1.5, fierce: 0.5 } as const;
+/** Longest reaction time (s) an NPC can have: how far back it keeps what it has seen. */
+const LONGEST_REACTION = 1;
+/**
+ * Mixed into its seed for the NPC's personality, a second random stream drawn apart from the
+ * first, so adding personality left how a given seed plays otherwise unchanged.
+ */
+const PERSONALITY_STREAM = 0x9e3779b9;
 /** ...and only closes in again once it has drained to this. */
 const RECOVERED_AT = 0.15;
 /** How far from its target (m, between pelvises) a backing-off NPC keeps. */
@@ -99,11 +119,25 @@ const MOST_LIFT_TIME = 0.5;
 /** It steps up to a target from the side away from the target's nearest edge, this far back (m). */
 const GRAB_FROM_BEHIND = 0.4;
 
+/** Live tuning for NPCs, shared by all of them; each NPC varies a little around it. */
+export interface NpcTuning {
+  /** How aggressive (0 to 1): how fast it Punches, and how hurt it gets before backing off. */
+  readonly aggression: number;
+  /** Typical time (s) it takes to react to other Characters. */
+  readonly reactionTime: number;
+  /** Typical wobble (m) in its aim, along each axis. */
+  readonly aimWobble: number;
+}
+
+export const DEFAULT_NPC_TUNING: NpcTuning = { aggression: 0.5, reactionTime: 0.22, aimWobble: 0.08 };
+
 export interface NpcOptions {
   /** The Character this NPC plays. */
   readonly characterId: CharacterId;
   /** Seeds the NPC's randomness, so the same seed plays the same way every time. */
   readonly seed: number;
+  /** The current NPC tuning, read every tick so changes apply at once; the defaults if omitted. */
+  readonly tuning?: () => NpcTuning;
 }
 
 export interface Npc {
@@ -140,7 +174,8 @@ function platformHalfSize(arena: Arena): { readonly x: number; readonly z: numbe
  * alternating Hands. Call `next` once a tick for that tick's Hand buttons.
  */
 interface PunchRhythm {
-  next(inReach: boolean): Readonly<Record<HandSide, boolean>>;
+  /** `tempo` scales the time between Punches (1 is middling; smaller is faster). */
+  next(inReach: boolean, tempo: number): Readonly<Record<HandSide, boolean>>;
   /** Drop any tap under way (the NPC is out of play). */
   stop(): void;
 }
@@ -152,11 +187,11 @@ function createPunchRhythm(random: Random): PunchRhythm {
   /** Ticks the current tap still holds its button. */
   let tapLeft = 0;
   return {
-    next(inReach) {
+    next(inReach, tempo) {
       if (tapLeft === 0 && inReach && tick >= nextPunchAt) {
         hand = hand === 'right' ? 'left' : 'right';
         tapLeft = Math.max(1, Math.round(between(random, TAP_TIME.min, TAP_TIME.max) * TICK_RATE));
-        nextPunchAt = tick + Math.round(between(random, PUNCH_INTERVAL.min, PUNCH_INTERVAL.max) * TICK_RATE);
+        nextPunchAt = tick + Math.round(between(random, PUNCH_INTERVAL.min, PUNCH_INTERVAL.max) * tempo * TICK_RATE);
       }
       tick++;
       // A tap under way is finished even if the target slips out of reach: letting go early is still a Punch.
@@ -175,15 +210,29 @@ function randomOffset(random: Random, size: number): Vec3 {
   return { x: between(random, -size, size), y: between(random, -size, size), z: between(random, -size, size) };
 }
 
-export function createNpc(arena: Arena, { characterId, seed }: NpcOptions): Npc {
+/** A value between its calm (aggression 0) and fierce (aggression 1) ends. */
+function byAggression(range: { readonly calm: number; readonly fierce: number }, aggression: number): number {
+  return range.calm + (range.fierce - range.calm) * aggression;
+}
+
+/** Clamped to [0, 1]. */
+function unit(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
+export function createNpc(arena: Arena, { characterId, seed, tuning = () => DEFAULT_NPC_TUNING }: NpcOptions): Npc {
   const random = seededRandom(seed);
-  const reactionTicks = Math.round(between(random, REACTION_TIME.min, REACTION_TIME.max) * TICK_RATE);
+  // This NPC's personality around the shared tuning, drawn once.
+  const reactionShare = between(random, REACTION_SPREAD.min, REACTION_SPREAD.max);
+  const personality = seededRandom(seed ^ PERSONALITY_STREAM);
+  const wobbleShare = between(personality, WOBBLE_SPREAD.min, WOBBLE_SPREAD.max);
+  const aggressionShift = between(personality, -AGGRESSION_SPREAD, AGGRESSION_SPREAD);
   const glanceTicks = Math.round(GLANCE_TIME * TICK_RATE);
   const half = platformHalfSize(arena);
   /** The safe ground's half size: the NPC never walks out past it. */
   const safe = { x: half.x - EDGE_MARGIN, z: half.z - EDGE_MARGIN };
 
-  /** Snapshots seen, newest last; the NPC sees other Characters as in the oldest, `reactionTicks` behind. */
+  /** Snapshots seen, newest last; the NPC sees other Characters as in the oldest, a reaction time behind. */
   const seen: Snapshot[] = [];
   let tick = 0;
   /** The Character it is going after, and when it next reconsiders. */
@@ -340,11 +389,15 @@ export function createNpc(arena: Arena, { characterId, seed }: NpcOptions): Npc 
     characterId,
 
     command(latest) {
+      const { aggression: tunedAggression, reactionTime, aimWobble } = tuning();
+      const aggression = unit(tunedAggression + aggressionShift);
+      const reactionTicks = Math.min(LONGEST_REACTION, Math.max(0, reactionTime * reactionShare)) * TICK_RATE;
+      // It keeps the longest reaction time's worth, so turning reaction time up takes effect at once.
       seen.push(latest);
-      if (seen.length > reactionTicks + 1) seen.shift();
+      while (seen.length > LONGEST_REACTION * TICK_RATE + 1) seen.shift();
       // Other Characters it sees as they were a reaction time ago; its own body it feels at once.
-      const snapshot = seen[0] ?? latest;
-      if (tick % glanceTicks === 0) wobble = randomOffset(random, AIM_WOBBLE);
+      const snapshot = seen[Math.max(0, seen.length - 1 - Math.round(reactionTicks))] ?? latest;
+      if (tick % glanceTicks === 0) wobble = randomOffset(random, Math.max(0, aimWobble * wobbleShare));
       tick++;
 
       const me = latest.characters.find((c) => c.id === characterId);
@@ -356,7 +409,7 @@ export function createNpc(arena: Arena, { characterId, seed }: NpcOptions): Npc 
       }
 
       // With its Stun meter high, it keeps its distance until the meter has drained.
-      if (me.stunMeter >= BACK_OFF_AT) lettingMeterDrain = true;
+      if (me.stunMeter >= byAggression(BACK_OFF_AT, aggression)) lettingMeterDrain = true;
       else if (me.stunMeter <= RECOVERED_AT) lettingMeterDrain = false;
 
       // Staying on the Arena comes first.
@@ -394,7 +447,7 @@ export function createNpc(arena: Arena, { characterId, seed }: NpcOptions): Npc 
         move = approach(myPelvis, targetPelvis);
         inReach = horizontalGap(myPelvis, targetPelvis) <= PUNCH_RANGE;
       }
-      return { ...NO_INPUT, ...facingTarget, move, hands: punchRhythm.next(inReach) };
+      return { ...NO_INPUT, ...facingTarget, move, hands: punchRhythm.next(inReach, byAggression(PUNCH_TEMPO, aggression)) };
     },
   };
 }
