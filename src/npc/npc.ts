@@ -24,6 +24,9 @@ import { between, seededRandom, type Random } from './random';
  *   every tick.
  * It goes after the nearest Character, closes to fighting distance and taps Punches at its
  * head, alternating Hands; with its own Stun meter high it backs off until it has drained.
+ * Once its target is Stunned, or standing near the edge, it goes for a Ring-out: it steps up
+ * from the side away from that edge, Grabs it with both Hands, lifts it, carries it to the edge
+ * and lets go, then leaves it be for a moment rather than snatching it back.
  * Its randomness is seeded, so a given seed always plays the same.
  */
 
@@ -63,6 +66,7 @@ const PUNCH_RANGE = 1.1;
 const PUNCH_INTERVAL = { min: 0.33, max: 0.5 } as const;
 /** How long (s) a Punch's tap holds the button: a quick click, well inside the sim's tap time, so never a Grab. */
 const TAP_TIME = { min: 0.05, max: 0.1 } as const;
+const HAND_SIDES: readonly HandSide[] = ['left', 'right'];
 /** No Hand buttons held. */
 const NO_HANDS: Readonly<Record<HandSide, boolean>> = { left: false, right: false };
 /** With its own Stun meter this full, the NPC backs off from its target to let it drain... */
@@ -71,6 +75,29 @@ const BACK_OFF_AT = 0.4;
 const RECOVERED_AT = 0.15;
 /** How far from its target (m, between pelvises) a backing-off NPC keeps. */
 const BACK_OFF_DISTANCE = 2.5;
+/** How close (m, horizontally) the NPC steps up to where it stands to Grab a target. */
+const GRAB_DISTANCE = 0.15;
+/** The slowest it steps up to Grab (share of full speed), so it still arrives rather than stalling just short. */
+const LEAST_STEP_UP_SPEED = 0.2;
+/** Both Hand buttons held: reaching, to Grab. */
+const BOTH_HANDS: Readonly<Record<HandSide, boolean>> = { left: true, right: true };
+/**
+ * Carrying, the NPC goes closer to the edge than its safe line: it lets go this far (m) inside
+ * the platform's edge, so the Character it carries flies on over the lip.
+ */
+const LET_GO_INSIDE_EDGE = 0.9;
+/** Carrying, it holds the Character up this high (m above its pelvis)... */
+const CARRY_HEIGHT = 1.2;
+/** ...and this far out in front (m), toward the edge. */
+const CARRY_REACH = 0.7;
+/** After letting go of a carried Character, it leaves that Character be this long (s) rather than snatching it back. */
+const LEAVE_BE_TIME = 1;
+/** Having Grabbed a Character to carry, it lifts it before setting off: until its pelvis is this high (m)... */
+const LIFTED_HEIGHT = 0.7;
+/** ...or this long has passed (s). */
+const MOST_LIFT_TIME = 0.5;
+/** It steps up to a target from the side away from the target's nearest edge, this far back (m). */
+const GRAB_FROM_BEHIND = 0.4;
 
 export interface NpcOptions {
   /** The Character this NPC plays. */
@@ -170,6 +197,10 @@ export function createNpc(arena: Arena, { characterId, seed }: NpcOptions): Npc 
   let backingOffEdge = false;
   /** Whether the NPC is keeping its distance until its Stun meter drains. */
   let lettingMeterDrain = false;
+  /** The carry under way: who, toward which edge (picked as it starts), and how long it has been lifting (ticks). */
+  let carry: { characterId: CharacterId; out: Vec3; liftedFor: number } | undefined;
+  /** The Character it last let go of over the edge, left be until the given tick. */
+  let leftBe: { characterId: CharacterId; until: number } | undefined;
   const punchRhythm = createPunchRhythm(random);
 
   /** How far outside the safe ground the pelvis is along each axis (m; negative inside). */
@@ -230,6 +261,64 @@ export function createNpc(arena: Arena, { characterId, seed }: NpcOptions): Npc 
     return keptOnSafeGround(myPelvis, toward);
   }
 
+  /** The way to the platform edge nearest a point: a unit vector along x or z. */
+  function towardNearestEdge(point: Vec3): Vec3 {
+    const toX = half.x - Math.abs(point.x);
+    const toZ = half.z - Math.abs(point.z);
+    return toX < toZ ? { x: Math.sign(point.x) || 1, y: 0, z: 0 } : { x: 0, y: 0, z: Math.sign(point.z) || 1 };
+  }
+
+  /** Whether both of the NPC's Hands are Grabbing the given Character. */
+  function holdingWithBothHands(me: CharacterSnapshot, characterId: CharacterId): boolean {
+    return HAND_SIDES.every((side) => {
+      const hand = me.hands[side];
+      return hand.state === 'grabbing' && hand.grabbed.kind === 'character' && hand.grabbed.characterId === characterId;
+    });
+  }
+
+  /** Whether a Character stands out past the safe line, near the edge. */
+  function nearTheEdge(pelvis: Vec3): boolean {
+    const over = overSafeLine(pelvis);
+    return over.x > 0 || over.z > 0;
+  }
+
+  /** Whether to go for a Ring-out on this target: it is Stunned or near the edge, and not just let go of. */
+  function goingForRingOut(target: CharacterSnapshot, targetPelvis: Vec3): boolean {
+    const justLetGo = leftBe?.characterId === target.id && tick < leftBe.until;
+    return !justLetGo && (target.stunned || nearTheEdge(targetPelvis));
+  }
+
+  /**
+   * One tick of carrying the held target to the edge picked as the carry started: lift it first,
+   * then hold it up in front and head for the edge at full speed, letting go close to the edge so
+   * it flies on over the lip, and leaving it be for a moment after.
+   */
+  function carryStep(myPelvis: Vec3, targetId: CharacterId, targetPelvis: Vec3): InputCommand {
+    carry = carry?.characterId === targetId ? carry : { characterId: targetId, out: towardNearestEdge(targetPelvis), liftedFor: 0 };
+    const { out } = carry;
+    const aimPoint = { x: myPelvis.x + out.x * CARRY_REACH, y: myPelvis.y + CARRY_HEIGHT, z: myPelvis.z + out.z * CARRY_REACH };
+    carry.liftedFor++;
+    if (targetPelvis.y < LIFTED_HEIGHT && carry.liftedFor < MOST_LIFT_TIME * TICK_RATE) {
+      return { ...NO_INPUT, aimPoint, faceAimPoint: true, hands: BOTH_HANDS };
+    }
+    const alongOut = myPelvis.x * out.x + myPelvis.z * out.z;
+    const letGoAt = (out.x !== 0 ? half.x : half.z) - LET_GO_INSIDE_EDGE;
+    if (alongOut >= letGoAt) {
+      leftBe = { characterId: targetId, until: tick + Math.round(LEAVE_BE_TIME * TICK_RATE) };
+      carry = undefined;
+      return { ...NO_INPUT, aimPoint, faceAimPoint: true };
+    }
+    return { ...NO_INPUT, aimPoint, faceAimPoint: true, move: out, hands: BOTH_HANDS };
+  }
+
+  /** Walking right up to a point to Grab what is there, easing off on arrival, never past the safe line. */
+  function stepUpTo(myPelvis: Vec3, point: Vec3): Vec3 {
+    const gap = horizontalGap(myPelvis, point);
+    if (gap <= GRAB_DISTANCE) return STILL;
+    const speed = Math.min(1, (gap - GRAB_DISTANCE) / EASE_IN_DISTANCE + LEAST_STEP_UP_SPEED);
+    return keptOnSafeGround(myPelvis, { x: ((point.x - myPelvis.x) / gap) * speed, y: 0, z: ((point.z - myPelvis.z) / gap) * speed });
+  }
+
   /**
    * Movement away from the target, out to the back-off distance, never past the safe line. With
    * the edge behind it, it slides sideways along the line instead of standing stuck by the target.
@@ -278,9 +367,25 @@ export function createNpc(arena: Arena, { characterId, seed }: NpcOptions): Npc 
       const target = chooseTarget(snapshot, myPelvis);
       const targetPelvis = target && partOf(target, 'pelvis');
       const targetHead = target && partOf(target, 'head');
+      const targetTorso = target && partOf(target, 'torso');
       const facingTarget = targetHead ? { aimPoint: aimAt(targetHead), faceAimPoint: true } : {};
 
-      // By priority: off the edge, then away to let its Stun meter drain, then in to fight.
+      // A carry under way goes on to its own let-go point, nearer the edge than the safe line.
+      const ringOut = target && targetPelvis && !lettingMeterDrain && goingForRingOut(target, targetPelvis);
+      if (ringOut && holdingWithBothHands(me, target.id)) {
+        punchRhythm.stop();
+        return carryStep(myPelvis, target.id, targetPelvis);
+      }
+      carry = undefined;
+      // Otherwise by priority: off the edge, then away to let its Stun meter drain, then step up
+      // to Grab for a Ring-out, then in to fight.
+      if (ringOut && !backingOffEdge && targetTorso) {
+        punchRhythm.stop();
+        // From the side away from its nearest edge, so that once held it is between the NPC and that edge.
+        const out = towardNearestEdge(targetPelvis);
+        const standAt = { x: targetTorso.x - out.x * GRAB_FROM_BEHIND, y: targetTorso.y, z: targetTorso.z - out.z * GRAB_FROM_BEHIND };
+        return { ...NO_INPUT, aimPoint: aimAt(targetTorso), faceAimPoint: true, move: stepUpTo(myPelvis, standAt), hands: BOTH_HANDS };
+      }
       let move = STILL;
       let inReach = false;
       if (backingOffEdge) move = backToSafety(myPelvis);

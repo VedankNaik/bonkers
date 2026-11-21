@@ -5,9 +5,10 @@ import {
   type InputCommand,
   type Simulation,
   type SimulationConfig,
+  type Tuning,
   type Vec3,
 } from './index';
-import { facingPair, handState, holding, ONE_SECOND, partPose, stepFor, UPRIGHT_HEAD_HEIGHT } from './test-support';
+import { ballsToStun, facingPair, handState, holding, ONE_SECOND, partPose, stepFor, stunOf, UPRIGHT_HEAD_HEIGHT } from './test-support';
 
 /** A grabber at the Arena's centre facing +z, with a Dummy standing just in front of it. */
 function grabberFacingDummy() {
@@ -240,5 +241,66 @@ describe('raising the Hands', () => {
 
     expect(handState(sim, 'raiser', 'right').state).toBe('reaching');
     expect(partPose(sim, 'raiser', 'rightForearm').position.y).toBeGreaterThan(partPose(sim, 'raiser', 'head').position.y);
+  });
+});
+
+/** A Dummy at z = 1, Stunned by balls dropped on its head (for `stunDuration`) and lying on the floor, beside a grabber at the centre. */
+async function grabberBesideLyingDummy(tuning: Partial<Tuning> = {}): Promise<Simulation> {
+  const sim = await createSimulation({
+    tuning: { stunDuration: 8, ...tuning },
+    testBodies: ballsToStun({ x: 0, y: 0, z: 1 }),
+  });
+  sim.addCharacter({ id: 'grabber', position: { x: 0, y: 0, z: 0 } });
+  sim.addCharacter({ id: 'dummy', position: { x: 0, y: 0, z: 1 } });
+  for (let i = 0; i < 3 * ONE_SECOND && !stunOf(sim, 'dummy').stunned; i++) sim.step({});
+  expect(stunOf(sim, 'dummy').stunned).toBe(true);
+  stepFor(sim, ONE_SECOND);
+  expect(partPose(sim, 'dummy', 'torso').position.y).toBeLessThan(0.6);
+  return sim;
+}
+
+/** Step up to the lying Dummy, both Hands held at its torso, as a player would, for `ticks`. */
+function stepUpAndGrab(sim: Simulation, ticks: number): void {
+  for (let i = 0; i < ticks; i++) {
+    const torso = partPose(sim, 'dummy', 'torso').position;
+    const at = partPose(sim, 'grabber', 'pelvis').position;
+    const toward = { x: torso.x - at.x, y: 0, z: torso.z - at.z };
+    const gap = Math.hypot(toward.x, toward.z);
+    const move = gap > 0.5 ? { x: toward.x / gap, y: 0, z: toward.z / gap } : { x: 0, y: 0, z: 0 };
+    sim.step({ grabber: { ...holding(torso, ['left', 'right']), faceAimPoint: true, move } });
+  }
+}
+
+describe('bending over to reach low', () => {
+  it('holding its Hands at a Character lying on the floor, it bends over and Grabs it; let go, it straightens up', async () => {
+    const sim = await grabberBesideLyingDummy();
+    stepUpAndGrab(sim, 3 * ONE_SECOND);
+    const grabbed = (['left', 'right'] as const).filter((side) => handState(sim, 'grabber', side).state === 'grabbing');
+    expect(grabbed.length).toBeGreaterThan(0);
+    // Bent over, but still on its feet.
+    expect(partPose(sim, 'grabber', 'pelvis').position.y).toBeGreaterThan(0.6);
+
+    stepFor(sim, 2 * ONE_SECOND);
+    expect(partPose(sim, 'grabber', 'head').position.y).toBeGreaterThan(UPRIGHT_HEAD_HEIGHT);
+  });
+
+  it('holding a limp Character, the Hands lift it with the carry strength: strong enough, it comes up off the floor', async () => {
+    async function highestLift(carryStrength: number): Promise<number> {
+      const sim = await grabberBesideLyingDummy({ carryStrength });
+      stepUpAndGrab(sim, 3 * ONE_SECOND);
+      expect(handState(sim, 'grabber', 'left').state).toBe('grabbing');
+      let highest = 0;
+      for (let i = 0; i < 1.5 * ONE_SECOND; i++) {
+        const at = partPose(sim, 'grabber', 'torso').position;
+        // Lift: Hands up in front, above the head.
+        sim.step({ grabber: { ...holding({ x: at.x, y: 2.4, z: at.z + 0.5 }, ['left', 'right']), faceAimPoint: true } });
+        highest = Math.max(highest, partPose(sim, 'dummy', 'torso').position.y);
+      }
+      return highest;
+    }
+
+    // Torso height: lying, it is about 0.4 m up.
+    expect(await highestLift(2)).toBeGreaterThan(0.9);
+    expect(await highestLift(0.3)).toBeLessThan(0.65);
   });
 });

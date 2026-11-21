@@ -41,6 +41,7 @@ const STEPPING_SLIDERS: readonly Slider[] = [
 const HAND_SLIDERS: readonly Slider[] = [
   ['reachForce', 'reach force (× weight)', 3],
   ['grabStrength', 'grab strength (× weight)', 6],
+  ['carryStrength', 'carry strength (× weight)', 4],
   ['punchStrength', 'punch strength (× weight)', 10],
 ];
 

@@ -40,10 +40,11 @@ const DEFAULT_TUNING: Tuning = {
   respawnDelay: 2,
   reachForce: 0.75,
   grabStrength: 2,
+  carryStrength: 1.5,
   punchStrength: 4,
   stunThreshold: 1,
   stunDrain: 0.15,
-  stunDuration: 3,
+  stunDuration: 5,
 };
 
 let rapierReady: Promise<void> | undefined;

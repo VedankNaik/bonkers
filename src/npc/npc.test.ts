@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createSimulation, type Simulation, type Vec3 } from '../sim';
-import { facing, handState, ONE_SECOND, partPose, stunOf } from '../sim/test-support';
+import { ballsToStun, facing, handState, handsGrabbing, ONE_SECOND, partPose, punching, stunOf } from '../sim/test-support';
 import { createNpc, type Npc } from './index';
 
 /** Step the sim with the given NPCs choosing their own inputs from each tick's snapshot. */
@@ -61,21 +61,23 @@ describe('NPC', () => {
     expect(ringOuts).toBe(0);
   });
 
-  it('chasing a Character that stands by the edge, it stops short rather than walking off', async () => {
+  it('going after a Character that stands by the edge, it never goes over itself', async () => {
     const sim = await createSimulation();
     sim.addCharacter({ id: 'npc', position: { x: 4, y: 0, z: 0 } });
     sim.addCharacter({ id: 'dummy', position: { x: 9.5, y: 0, z: 0 } });
     const npc = createNpc(sim.arena, { characterId: 'npc', seed: 1 });
 
     let furthest = 0;
+    let npcRungOut = false;
     for (let i = 0; i < 10 * ONE_SECOND; i++) {
       runNpcs(sim, [npc], 1);
       furthest = Math.max(furthest, partPose(sim, 'npc', 'pelvis').position.x);
+      npcRungOut ||= sim.snapshot().events.some((e) => e.kind === 'ringOut' && e.characterId === 'npc');
     }
 
-    expect(furthest).toBeLessThan(8.6);
-    // Still closed in as far as it safely could.
-    expect(partPose(sim, 'npc', 'pelvis').position.x).toBeGreaterThan(7.5);
+    expect(npcRungOut).toBe(false);
+    // Out to where it lets go of a Character it carries, at most: well short of the lip (9.6 m).
+    expect(furthest).toBeLessThan(9.4);
   });
 
   it('plays the same way every time with the same seed, and a little differently with another', async () => {
@@ -149,13 +151,12 @@ describe('NPC fighting', () => {
     const npcs = [createNpc(sim.arena, { characterId: 'a', seed: 5 }), createNpc(sim.arena, { characterId: 'b', seed: 6 })];
 
     // A head impact taken while the other NPC is Punching: a Punch that landed.
-    const punching = (id: string) => (['left', 'right'] as const).some((side) => handState(sim, id, side).state === 'punching');
     const meters = { a: 0, b: 0 };
     let landed = false;
     for (let i = 0; i < 10 * ONE_SECOND && !landed; i++) {
       runNpcs(sim, npcs, 1);
       const now = { a: stunOf(sim, 'a').meter, b: stunOf(sim, 'b').meter };
-      landed = (now.a > meters.a && punching('b')) || (now.b > meters.b && punching('a'));
+      landed = (now.a > meters.a && punching(sim, 'b')) || (now.b > meters.b && punching(sim, 'a'));
       Object.assign(meters, now);
     }
 
@@ -222,3 +223,81 @@ function knockUntilMeterHigh(sim: Simulation, npc: Npc): void {
   expect(stunOf(sim, npc.characterId).meter).toBeGreaterThanOrEqual(0.6);
   expect(stunOf(sim, npc.characterId).stunned).toBe(false);
 }
+
+/**
+ * A sim with a Dummy at `dummyAt`, already Stunned (for `stunDuration`) by balls dropped on its
+ * head while the NPC at `npcAt` stood idle; the NPC plays from then on.
+ */
+async function npcBesideStunnedDummy(npcAt: Vec3, dummyAt: Vec3, stunDuration: number) {
+  const sim = await createSimulation({
+    tuning: { stunDuration },
+    testBodies: ballsToStun(dummyAt),
+  });
+  sim.addCharacter({ id: 'npc', position: npcAt });
+  sim.addCharacter({ id: 'dummy', position: dummyAt });
+  for (let i = 0; i < 3 * ONE_SECOND && !stunOf(sim, 'dummy').stunned; i++) sim.step({});
+  expect(stunOf(sim, 'dummy').stunned).toBe(true);
+  return sim;
+}
+
+describe('NPC going for a Ring-out', () => {
+  it('Grabs a Stunned Character with both Hands', async () => {
+    const sim = await npcBesideStunnedDummy({ x: 0, y: 0, z: -2 }, { x: 0, y: 0, z: 0 }, 6);
+    const npc = createNpc(sim.arena, { characterId: 'npc', seed: 9 });
+
+    let bothGrabbing = false;
+    for (let i = 0; i < 5 * ONE_SECOND && !bothGrabbing; i++) {
+      runNpcs(sim, [npc], 1);
+      bothGrabbing = handsGrabbing(sim, 'npc', 'dummy').length === 2;
+    }
+
+    expect(stunOf(sim, 'dummy').stunned).toBe(true);
+    expect(bothGrabbing).toBe(true);
+  });
+
+  it('gets a Stunned Character over the edge within about 20 s, mostly, without going over itself', async () => {
+    // Three starting positions, with a 5 s Stun: it may fumble one, but it gets most.
+    const starts = [
+      { npcAt: { x: 4.5, y: 0, z: 0.5 }, dummyAt: { x: 6, y: 0, z: 0 } },
+      { npcAt: { x: 0, y: 0, z: -5 }, dummyAt: { x: 0.5, y: 0, z: -6.5 } },
+      { npcAt: { x: -3, y: 0, z: 0 }, dummyAt: { x: -5, y: 0, z: 1 } },
+    ];
+    let dummiesRungOut = 0;
+    for (const [i, { npcAt, dummyAt }] of starts.entries()) {
+      const sim = await npcBesideStunnedDummy(npcAt, dummyAt, 5);
+      const npc = createNpc(sim.arena, { characterId: 'npc', seed: 10 + i });
+      const ringOuts: string[] = [];
+      for (let t = 0; t < 20 * ONE_SECOND && ringOuts.length === 0; t++) {
+        runNpcs(sim, [npc], 1);
+        for (const event of sim.snapshot().events) if (event.kind === 'ringOut') ringOuts.push(event.characterId);
+      }
+      // It never goes over itself.
+      expect(ringOuts).not.toContain('npc');
+      if (ringOuts.includes('dummy')) dummiesRungOut++;
+    }
+    expect(dummiesRungOut).toBeGreaterThanOrEqual(2);
+  });
+
+  it('when its target recovers, it lets go and goes back to fighting', async () => {
+    // A short Stun: it wears off while the NPC is still at work.
+    const sim = await npcBesideStunnedDummy({ x: 0, y: 0, z: -1.5 }, { x: 0, y: 0, z: 0 }, 1.5);
+    const npc = createNpc(sim.arena, { characterId: 'npc', seed: 14 });
+    const grabbingDummy = () => handsGrabbing(sim, 'npc', 'dummy').length > 0;
+
+    let grabbedIt = false;
+    while (stunOf(sim, 'dummy').stunned) {
+      runNpcs(sim, [npc], 1);
+      grabbedIt ||= grabbingDummy();
+    }
+    expect(grabbedIt).toBe(true);
+
+    // Back on its feet, the Dummy is fought again: let go of, and Punched.
+    let punched = false;
+    for (let i = 0; i < 3 * ONE_SECOND && !punched; i++) {
+      runNpcs(sim, [npc], 1);
+      punched = punching(sim, 'npc');
+    }
+    expect(punched).toBe(true);
+    expect(grabbingDummy()).toBe(false);
+  });
+});

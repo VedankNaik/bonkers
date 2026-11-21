@@ -8,6 +8,7 @@ import {
   type InputCommand,
   type InputsByCharacterId,
   type Simulation,
+  type TestBodySpec,
   type Vec3,
 } from './index';
 
@@ -91,3 +92,30 @@ export function facing(sim: Simulation, characterId: string): Vec3 {
   const length = Math.hypot(x, z);
   return { x: x / length, y: 0, z: z / length };
 }
+
+/**
+ * Heavy balls dropped one after another onto the head of a Character standing at `at`, landing
+ * from about 1 s in: enough hard head impacts to Stun it.
+ */
+export function ballsToStun(at: Vec3): TestBodySpec[] {
+  const gravity = 9.81;
+  return [1, 1.08, 1.16, 1.24].map((seconds, i) => ({
+    id: `ball${i}`,
+    radius: 0.25,
+    position: { x: at.x, y: 2 + (gravity * seconds * seconds) / 2, z: at.z },
+  }));
+}
+
+/** Which of a Character's Hands are Grabbing the given other Character. */
+export function handsGrabbing(sim: Simulation, characterId: string, grabbedId: string): HandSide[] {
+  return (['left', 'right'] as const).filter((side) => {
+    const hand = handState(sim, characterId, side);
+    return hand.state === 'grabbing' && hand.grabbed.kind === 'character' && hand.grabbed.characterId === grabbedId;
+  });
+}
+
+/** Whether either of a Character's Hands is Punching. */
+export function punching(sim: Simulation, characterId: string): boolean {
+  return (['left', 'right'] as const).some((side) => handState(sim, characterId, side).state === 'punching');
+}
+

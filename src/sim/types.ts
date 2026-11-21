@@ -106,6 +106,12 @@ export interface Tuning {
   readonly reachForce: number;
   /** Strongest pull each Grab withstands before it slips off, in multiples of the Character's own weight. */
   readonly grabStrength: number;
+  /**
+   * Strongest pull each Hand's arm makes while it has Grabbed another Character (carrying,
+   * dragging or throwing them), in multiples of the Character's own weight. Above 0.5, two Hands
+   * can lift a limp Character of the same weight off the floor.
+   */
+  readonly carryStrength: number;
   /** Strongest force a Punch swings its Hand with, in multiples of the Character's own weight. */
   readonly punchStrength: number;
   /**

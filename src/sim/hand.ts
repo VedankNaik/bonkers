@@ -107,6 +107,8 @@ export interface HandParts {
 export interface Hand {
   /** Reach, Grab, Punch or let go for one tick, for dt seconds; call before the world steps. */
   drive(held: boolean, aimPoint: Vec3, raised: boolean, tuning: Tuning, dt: number): void;
+  /** Where this Hand is reaching (held past the tap time, Grabbing or not), or undefined if it isn't. */
+  reachingFor(): Vec3 | undefined;
   /** Whether this Hand is Grabbing the Arena (the Character is hanging on, or holding the floor). */
   grabbingArena(): boolean;
   /** Whether the Character may push off the Arena this Hand has Grabbed: once per Grab. */
@@ -160,6 +162,8 @@ export function createHand(parts: HandParts): Hand {
   /** Whether the current Punch's strike has begun (and so its head, if any, been picked). */
   let striking = false;
   let grab: Grab | undefined;
+  /** Where the Hand reached for this tick, while reaching. */
+  let reachingTo: Vec3 | undefined;
 
   function release(): void {
     if (!grab) return;
@@ -176,8 +180,10 @@ export function createHand(parts: HandParts): Hand {
     }
   }
 
+  /** The arm's muscle while reaching; while it has Grabbed a Character, as strong as the carry strength. */
   function reachingMuscle(tuning: Tuning): Muscle {
-    return { stiffness: REACH_STIFFNESS, damping: REACH_DAMPING, maxForce: tuning.reachForce * parts.characterWeight };
+    const strength = grab?.target.kind === 'character' ? tuning.carryStrength : tuning.reachForce;
+    return { stiffness: REACH_STIFFNESS, damping: REACH_DAMPING, maxForce: strength * parts.characterWeight };
   }
 
   function punchingMuscle(tuning: Tuning): Muscle {
@@ -347,12 +353,15 @@ export function createHand(parts: HandParts): Hand {
       // Raised, the Hand reaches (and Punches) overhead rather than toward the Aim point.
       const handAim = raised ? raisedPoint() : aimPoint;
       if (!held) {
+        reachingTo = undefined;
         driveReleased(handAim, tuning, dt);
         return;
       }
       // A new press ends any Punch still swinging.
       punchLeft = 0;
       heldFor += dt;
+      // Held past the tap time, it is a reach: the Character can bend over to reach low for it.
+      reachingTo = heldFor > TAP_TIME && isFiniteVec(handAim) ? handAim : undefined;
       configureArm(tuning);
       if (grab && slipped(grab)) {
         // Slipped off: reach on, but don't snatch the same spot back this tick.
@@ -365,6 +374,10 @@ export function createHand(parts: HandParts): Hand {
         if (touched) startGrab(touched.collider, touched.target, tuning);
       }
       if (isFiniteVec(handAim)) reach(handAim, tuning, dt);
+    },
+
+    reachingFor() {
+      return reachingTo;
     },
 
     grabbingArena() {
@@ -385,6 +398,7 @@ export function createHand(parts: HandParts): Hand {
       raiseIgnoredUntilReleased = true;
       held = false;
       raised = false;
+      reachingTo = undefined;
       heldFor = 0;
       punchLeft = 0;
     },

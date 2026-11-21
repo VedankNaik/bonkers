@@ -87,6 +87,15 @@ const FEET_DOWN_MARGIN = 0.15;
  * threshold, per newton of the Character's weight (s).
  */
 const STUN_METER_CAPACITY = 0.1;
+/**
+ * Bending over to reach low: a Hand reaching for a point lower than this above the ground (m)
+ * starts the Character bending forward from the hips...
+ */
+const BEND_FROM_HEIGHT = 1.1;
+/** ...and one reaching this low (m) bends it fully, its shoulders low enough for its Hands to reach the floor. */
+const FULL_BEND_HEIGHT = 0.3;
+/** How far forward a full bend tips the torso (radians). */
+const FULL_BEND = 1.2;
 /** Joint damping left in a Stunned Character's limp body, so it doesn't flail (1/s). */
 const LIMP_DAMPING = 2;
 /** An Aim point closer than this (m, horizontally) to the pelvis gives no direction to face. */
@@ -99,7 +108,7 @@ export interface Character {
   drive(input: InputCommand, tuning: Tuning, dt: number): void;
   /**
    * Push motor stiffness and damping into every joint, except the hips' swing axis (which
-   * stepping drives) and the arms (which their Hands drive).
+   * stepping drives), the spine (which bending over drives) and the arms (which their Hands drive).
    */
   applyMotorTuning(tuning: Tuning): void;
   /** Handle of the head's collider, whose contact forces the simulation passes to feelHeadImpact. */
@@ -290,8 +299,11 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
     torso.applyImpulse(horizontal, true);
   }
 
-  /** Torque turning a body's local up axis toward world up, ignoring yaw. */
-  function applyUprightTorque(part: RAPIER.RigidBody, tuning: Tuning, dt: number): void {
+  /**
+   * Torque turning a body's local up axis toward `targetUp` (world up unless bending over),
+   * ignoring yaw.
+   */
+  function applyUprightTorque(part: RAPIER.RigidBody, tuning: Tuning, dt: number, targetUp: Vec3 = { x: 0, y: 1, z: 0 }): void {
     const q = part.rotation();
     // Local +y rotated into world space.
     const up = {
@@ -299,10 +311,10 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
       y: 1 - 2 * (q.x * q.x + q.z * q.z),
       z: 2 * (q.y * q.z + q.w * q.x),
     };
-    // Axis = up × worldUp, with length sin(tilt).
-    const axis = { x: -up.z, y: 0, z: up.x };
+    // Axis = up × targetUp, with length sin(tilt); only its horizontal part, so yaw is left alone.
+    const axis = { x: up.y * targetUp.z - up.z * targetUp.y, y: 0, z: up.x * targetUp.y - up.y * targetUp.x };
     const sinTilt = Math.hypot(axis.x, axis.z);
-    const tilt = Math.atan2(sinTilt, up.y);
+    const tilt = Math.atan2(sinTilt, up.x * targetUp.x + up.y * targetUp.y + up.z * targetUp.z);
     const scale = sinTilt > 1e-6 ? tilt / sinTilt : 1;
     const w = part.angvel();
     const inertia = part.principalInertia();
@@ -372,6 +384,37 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
     return Math.atan2(dx, dz);
   }
 
+  /**
+   * How far to bend over (radians): enough for the lowest point a Hand is reaching for, measured
+   * from the ground under the pelvis; upright if no Hand reaches low. It bends the way it turns to
+   * face, which while reaching is the Aim point (both cameras, and NPCs, face it): bending straight
+   * at the point instead, before the body has turned to it, twists the reach onto an arm.
+   */
+  function bendFor(): number {
+    const height = pelvisHeight();
+    if (height === undefined) return 0;
+    const ground = pelvis.translation().y - height;
+    let bend = 0;
+    for (const side of HAND_SIDES) {
+      const point = hands[side].reachingFor();
+      if (!point) continue;
+      const low = (BEND_FROM_HEIGHT - (point.y - ground)) / (BEND_FROM_HEIGHT - FULL_BEND_HEIGHT);
+      bend = Math.max(bend, FULL_BEND * Math.min(1, Math.max(0, low)));
+    }
+    return bend;
+  }
+
+  /**
+   * Bend the spine forward by `angle` radians, holding its other axes straight. Its forward is the
+   * pelvis's, which turns toward the heading; the torso's upright target leans it the same way.
+   */
+  function bendSpine(angle: number, tuning: Tuning): void {
+    const spine = jointTo('torso');
+    for (const axis of ANGULAR_AXES) {
+      spine.configureMotorPosition(axis, axis === RAPIER.JointAxis.AngX ? angle : 0, tuning.motorStiffness, tuning.motorDamping);
+    }
+  }
+
   /** Balance assist, stepping, jumping, turning and the Hands, for one tick of input. */
   function driveBody(input: InputCommand, tuning: Tuning, dt: number): void {
     const move = groundMove(input.move);
@@ -386,16 +429,23 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
     jump(input.jump, tuning);
     applyTurnTorque(pelvis, tuning, dt);
     applyTurnTorque(torso, tuning, dt);
-    applyUprightTorque(torso, tuning, dt);
+    // Reaching low, the torso bends over from the hips the way it faces; the pelvis stays upright.
+    const bend = bendFor();
+    bendSpine(bend, tuning);
+    const torsoUp = { x: Math.sin(bend) * Math.sin(heading), y: Math.cos(bend), z: Math.sin(bend) * Math.cos(heading) };
+    applyUprightTorque(torso, tuning, dt, torsoUp);
     applyUprightTorque(pelvis, tuning, dt);
     for (const side of HAND_SIDES) hands[side].drive(input.hands[side], input.aimPoint, input.raiseHands, tuning, dt);
   }
 
-  /** Motor stiffness and damping for every joint but the hips' swing axis (stepping's) and the arms (the Hands'). */
+  /**
+   * Motor stiffness and damping for every joint but the hips' swing axis (stepping's), the spine
+   * (bending's) and the arms (the Hands'), which are driven each tick.
+   */
   function setJointMotors(tuning: Tuning): void {
     for (const [part, joint] of joints) {
       for (const axis of ANGULAR_AXES) {
-        if (isArm(part) || (isLeg(part) && axis === RAPIER.JointAxis.AngX)) continue;
+        if (isArm(part) || part === 'torso' || (isLeg(part) && axis === RAPIER.JointAxis.AngX)) continue;
         joint.configureMotorPosition(axis, 0, tuning.motorStiffness, tuning.motorDamping);
       }
     }
