@@ -28,6 +28,10 @@ _Avoid_: Death plane, kill zone
 A character being put back standing on the arena, clear of other characters: in the Sandbox, after a ring-out delay or when its player asks.
 _Avoid_: Revive, reset, resurrect
 
+**Simulation mode**:
+A Sandbox setting in which every Dummy fights as an NPC; the player either keeps control of their own character or hands it over too and watches.
+_Avoid_: Bot mode, demo mode, auto mode
+
 ## Actors
 
 **Player**:
@@ -35,8 +39,12 @@ A human taking part, who controls exactly one character.
 _Avoid_: User, client
 
 **Character**:
-A floppy, physics-driven body that fights in the arena, controlled by a player or left as a dummy.
+A floppy, physics-driven body that fights in the arena, controlled by a player, by the computer as an NPC, or left as a dummy.
 _Avoid_: Brawler, avatar, ragdoll, pawn
+
+**NPC**:
+A character controlled by the computer that fights like a player would, knowing only what a player could see.
+_Avoid_: Bot, AI, CPU
 
 **Host**:
 The player whose browser runs the authoritative simulation for a room.
@@ -89,5 +97,5 @@ The platform a round is fought on, floating above its kill height.
 _Avoid_: Map, level, stage
 
 **Dummy**:
-A character not controlled by any player; it only stands and balances, and exists as a target for testing.
-_Avoid_: Bot, NPC, AI
+A character not controlled by any player or by the computer; it only stands and balances, and exists as a target for testing.
+_Avoid_: Punching bag, training dummy
