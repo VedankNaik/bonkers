@@ -1,5 +1,5 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { buildArena, respawnPoint } from './arena';
+import { buildArena, clearRespawnSpot, respawnPoint } from './arena';
 import { bodyPose } from './body-pose';
 import { CHARACTER_DENSITY, createCharacter, type Character } from './character';
 import type {
@@ -16,6 +16,8 @@ import type {
 
 export const TICK_RATE = 60;
 const GRAVITY = 9.81;
+/** A Character's pelvis below this has fallen off the Arena, so it no longer blocks a respawn spot. */
+const OCCUPYING_MIN_HEIGHT = -1;
 
 const DEFAULT_TUNING: Tuning = {
   motorStiffness: 400,
@@ -37,6 +39,7 @@ function initRapier(): Promise<void> {
 
 /** A Character in the Sandbox, plus what the sim tracks about it between ticks. */
 interface SandboxCharacter {
+  readonly id: CharacterId;
   character: Character;
   /** Where it respawns: always standing on the Arena. */
   readonly respawnAt: Vec3;
@@ -84,22 +87,34 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
     return character;
   }
 
-  /** Rebuild the Character standing at its respawn point, at rest. */
-  function respawn(id: CharacterId, entry: SandboxCharacter): void {
-    entry.character.destroy();
-    entry.character = spawnCharacter(id, entry.respawnAt);
-    entry.rungOutAtTick = undefined;
-    events.push({ kind: 'respawn', characterId: id });
+  /** Pelvis positions of the other Characters standing on (or just above) the Arena. */
+  function occupiedSpots(except: SandboxCharacter): Vec3[] {
+    const spots: Vec3[] = [];
+    for (const other of characters.values()) {
+      if (other === except || other.rungOutAtTick !== undefined) continue;
+      const pelvis = other.character.pelvisPosition();
+      if (pelvis.y > OCCUPYING_MIN_HEIGHT) spots.push(pelvis);
+    }
+    return spots;
   }
 
-  function updateRingOut(id: CharacterId, entry: SandboxCharacter): void {
+  /** Rebuild the Character standing at rest at its respawn point, or the nearest clear spot. */
+  function respawn(entry: SandboxCharacter): void {
+    entry.character.destroy();
+    const spot = clearRespawnSpot(entry.respawnAt, occupiedSpots(entry));
+    entry.character = spawnCharacter(entry.id, spot);
+    entry.rungOutAtTick = undefined;
+    events.push({ kind: 'respawn', characterId: entry.id });
+  }
+
+  function updateRingOut(entry: SandboxCharacter): void {
     if (entry.rungOutAtTick === undefined) {
-      if (entry.character.pelvisHeight() < arena.killHeight) {
+      if (entry.character.pelvisPosition().y < arena.killHeight) {
         entry.rungOutAtTick = tick;
-        events.push({ kind: 'ringOut', characterId: id });
+        events.push({ kind: 'ringOut', characterId: entry.id });
       }
     } else if ((tick - entry.rungOutAtTick) / TICK_RATE >= tuning.respawnDelay) {
-      respawn(id, entry);
+      respawn(entry);
     }
   }
 
@@ -113,6 +128,7 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
     addCharacter(spec) {
       if (characters.has(spec.id)) throw new Error(`a Character with id ${spec.id} already exists`);
       characters.set(spec.id, {
+        id: spec.id,
         character: spawnCharacter(spec.id, spec.position),
         respawnAt: respawnPoint(spec.position),
         rungOutAtTick: undefined,
@@ -135,15 +151,15 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
     // Characters act only on respawn requests so far; otherwise each behaves as a Dummy.
     step(inputs: InputsByCharacterId): void {
       events = [];
-      for (const [id, entry] of characters) {
-        const requested = inputs[id]?.respawn ?? false;
-        if (requested && !entry.respawnRequestedLastTick) respawn(id, entry);
+      for (const entry of characters.values()) {
+        const requested = inputs[entry.id]?.respawn ?? false;
+        if (requested && !entry.respawnRequestedLastTick) respawn(entry);
         entry.respawnRequestedLastTick = requested;
       }
       for (const { character } of characters.values()) character.applyBalance(tuning, world.timestep);
       world.step();
       tick++;
-      for (const [id, entry] of characters) updateRingOut(id, entry);
+      for (const entry of characters.values()) updateRingOut(entry);
     },
 
     snapshot(): Snapshot {

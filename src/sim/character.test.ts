@@ -1,20 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { createSimulation, TICK_RATE, type BodyPartName, type Simulation } from './index';
+import { createSimulation, type Simulation } from './index';
+import { ONE_SECOND, partPose, stepFor } from './test-support';
 
-const ONE_SECOND = TICK_RATE;
 /** Head centre height when standing is about 2 m; well below that means fallen over. */
 const UPRIGHT_HEAD_HEIGHT = 1.7;
-
-function stepFor(sim: Simulation, ticks: number): void {
-  for (let i = 0; i < ticks; i++) sim.step({});
-}
-
-function partPose(sim: Simulation, characterId: string, part: BodyPartName) {
-  const character = sim.snapshot().characters.find((c) => c.id === characterId);
-  const pose = character?.bodies.find((b) => b.part === part);
-  if (!pose) throw new Error(`no ${part} for ${characterId} in snapshot`);
-  return pose;
-}
 
 /** Cosine of the torso's tilt from vertical: 1 is perfectly upright. */
 function torsoUprightness(sim: Simulation, characterId: string): number {

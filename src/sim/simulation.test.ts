@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createSimulation, TICK_RATE, type Simulation, type SimulationConfig } from './index';
-
-const ONE_SECOND = TICK_RATE;
-
-function stepFor(sim: Simulation, ticks: number): void {
-  for (let i = 0; i < ticks; i++) sim.step({});
-}
+import { createSimulation, type Simulation, type SimulationConfig } from './index';
+import { ONE_SECOND, stepFor } from './test-support';
 
 function bodyPose(sim: Simulation, id: string) {
   const body = sim.snapshot().bodies.find((b) => b.id === id);

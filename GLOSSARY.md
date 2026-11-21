@@ -24,6 +24,10 @@ _Avoid_: Death, KO, kill
 The height below the arena at which a falling character counts as rung out.
 _Avoid_: Death plane, kill zone
 
+**Respawn**:
+A character being put back standing on the arena, clear of other characters: in the Sandbox, after a ring-out delay or when its player asks.
+_Avoid_: Revive, reset, resurrect
+
 ## Actors
 
 **Player**:
