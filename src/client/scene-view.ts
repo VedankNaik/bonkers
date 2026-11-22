@@ -1,8 +1,10 @@
 import * as THREE from 'three';
-import type { Arena, BodyPartName, BodyPose, BodyShape, CharacterId, Snapshot } from '../sim';
+import { CHARACTER_BODY_PLAN, type Arena, type BodyPose, type BodyShape, type CharacterId, type Snapshot } from '../sim';
 import type { Ray } from './aim-ray';
 import type { CameraPlacement } from './cameras';
 import { interpolatePose, type InterpolatedPose } from './interpolate';
+import { speciesFor } from './plush-layout';
+import { createPlushLooks, type CharacterLook } from './plush-look';
 
 const COLORS = {
   sky: 0x9fd3f5,
@@ -10,19 +12,18 @@ const COLORS = {
   lip: 0xe07a5f,
   killHeight: 0x3d5a80,
   testBody: 0x81b29a,
-  player: 0xf4a259,
-  dummy: 0x9b8fd4,
-  /** A Stunned Character, limp: washed-out grey, whoever it is. */
-  stunned: 0xb8b8b8,
-  /** The visor on the front of every Character's head, showing which way it faces. */
-  visor: 0x1d2b3a,
+  playerMarker: 0xffd23f,
 };
 
 /** The camera's vertical field of view (degrees), in windows at least as wide as tall. */
 const VERTICAL_FOV = 60;
 
+/** How high over the player's head centre its marker floats (m), and how far it bobs up and down. */
+const MARKER_HEIGHT = 0.6;
+const MARKER_BOB = 0.04;
+
 export interface SceneViewOptions {
-  /** The Character the player controls, drawn in its own colour. */
+  /** The Character the player controls, marked by a marker bobbing over its head. */
   readonly playerCharacterId: CharacterId;
 }
 
@@ -102,34 +103,44 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
   killPlane.position.y = arena.killHeight;
   scene.add(killPlane);
 
-  const bodyMeshes = new Map<string, THREE.Mesh>();
-  const materials = {
-    testBody: new THREE.MeshLambertMaterial({ color: COLORS.testBody }),
-    player: new THREE.MeshLambertMaterial({ color: COLORS.player }),
-    dummy: new THREE.MeshLambertMaterial({ color: COLORS.dummy }),
-    stunned: new THREE.MeshLambertMaterial({ color: COLORS.stunned }),
-    visor: new THREE.MeshLambertMaterial({ color: COLORS.visor }),
-  };
-
-  /** A dark visor across the front (local +z) of a head, so you can see which way a Character faces. */
-  function addVisor(head: THREE.Mesh, radius: number): void {
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(radius * 1.3, radius * 0.4, radius * 0.5), materials.visor);
-    visor.position.set(0, radius * 0.15, radius * 0.75);
-    head.add(visor);
+  // Test bodies: plain spheres.
+  const testBodyMeshes = new Map<string, THREE.Mesh>();
+  const testBodyMaterial = new THREE.MeshLambertMaterial({ color: COLORS.testBody });
+  function testBodyMesh(body: BodyPose): THREE.Mesh {
+    let mesh = testBodyMeshes.get(body.id);
+    if (!mesh) {
+      mesh = new THREE.Mesh(geometryFor(body.shape), testBodyMaterial);
+      mesh.castShadow = true;
+      scene.add(mesh);
+      testBodyMeshes.set(body.id, mesh);
+    }
+    return mesh;
   }
 
-  function meshFor(body: BodyPose, material: THREE.Material, part: BodyPartName | undefined): THREE.Mesh {
-    let mesh = bodyMeshes.get(body.id);
-    if (!mesh) {
-      mesh = new THREE.Mesh(geometryFor(body.shape), material);
-      mesh.castShadow = true;
-      if (part === 'head') addVisor(mesh, body.shape.radius);
-      scene.add(mesh);
-      bodyMeshes.set(body.id, mesh);
+  // Characters: toon plush animals, one look each, made when a Character first shows up.
+  const plushLooks = createPlushLooks(CHARACTER_BODY_PLAN);
+  const characterLooks = new Map<CharacterId, CharacterLook>();
+  function lookFor(id: CharacterId): CharacterLook {
+    let look = characterLooks.get(id);
+    if (!look) {
+      look = plushLooks.create(speciesFor(id, playerCharacterId));
+      for (const group of look.parts.values()) scene.add(group);
+      characterLooks.set(id, look);
     }
-    // A Character's colour changes as it is Stunned and recovers.
-    mesh.material = material;
-    return mesh;
+    return look;
+  }
+
+  // A marker bobbing over the player's head, pointing down at it, so you can pick out your own Character.
+  const playerMarker = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.18, 4), new THREE.MeshBasicMaterial({ color: COLORS.playerMarker }));
+  playerMarker.visible = false;
+  scene.add(playerMarker);
+  function placePlayerMarker(head: InterpolatedPose | undefined): void {
+    playerMarker.visible = head !== undefined;
+    if (!head) return;
+    const now = performance.now();
+    playerMarker.position.set(head.position.x, head.position.y + MARKER_HEIGHT + Math.sin(now / 250) * MARKER_BOB, head.position.z);
+    // Point down, spinning slowly.
+    playerMarker.rotation.set(Math.PI, now / 600, 0);
   }
 
   function resize(): void {
@@ -143,20 +154,16 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
   window.addEventListener('resize', resize);
   resize();
 
-  interface DrawnBody {
-    readonly body: BodyPose;
-    readonly material: THREE.Material;
-    readonly characterId?: CharacterId;
-    readonly part?: BodyPartName;
+  /** Every body in a snapshot by id, Characters' and test bodies'. */
+  function bodiesById(snapshot: Snapshot): Map<string, BodyPose> {
+    const bodies = new Map<string, BodyPose>(snapshot.bodies.map((body) => [body.id, body]));
+    for (const character of snapshot.characters) for (const body of character.bodies) bodies.set(body.id, body);
+    return bodies;
   }
 
-  function allBodies(snapshot: Snapshot): DrawnBody[] {
-    const bodies: DrawnBody[] = snapshot.bodies.map((body) => ({ body, material: materials.testBody }));
-    for (const character of snapshot.characters) {
-      const material = character.stunned ? materials.stunned : character.id === playerCharacterId ? materials.player : materials.dummy;
-      for (const body of character.bodies) bodies.push({ body, material, characterId: character.id, part: body.part });
-    }
-    return bodies;
+  function pose(object: THREE.Object3D, { position: p, rotation: q }: InterpolatedPose): void {
+    object.position.set(p.x, p.y, p.z);
+    object.quaternion.set(q.x, q.y, q.z, q.w);
   }
 
   function place(target: THREE.PerspectiveCamera, { position, lookAt }: CameraPlacement): void {
@@ -171,31 +178,48 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
     canvas: renderer.domElement,
 
     render(previous, current, alpha, cameraFor, focusId) {
+      const previousById = bodiesById(previous);
+
+      const seenTestBodies = new Set<string>();
+      for (const body of current.bodies) {
+        seenTestBodies.add(body.id);
+        pose(testBodyMesh(body), interpolatePose(previousById.get(body.id), body, alpha));
+      }
+      for (const [id, mesh] of testBodyMeshes) {
+        if (seenTestBodies.has(id)) continue;
+        scene.remove(mesh);
+        mesh.geometry.dispose();
+        testBodyMeshes.delete(id);
+      }
+
       let focusTorso: InterpolatedPose | undefined;
-      const previousById = new Map(allBodies(previous).map(({ body }) => [body.id, body]));
+      let playerHead: InterpolatedPose | undefined;
       // A respawned Character jumped there this tick; don't draw it sweeping up from below.
       const respawned = new Set(current.events.filter((e) => e.kind === 'respawn').map((e) => e.characterId));
-      const seen = new Set<string>();
-      for (const { body, material, characterId, part } of allBodies(current)) {
-        seen.add(body.id);
-        const from = characterId !== undefined && respawned.has(characterId) ? undefined : previousById.get(body.id);
-        const pose = interpolatePose(from, body, alpha);
-        const mesh = meshFor(body, material, part);
-        mesh.position.set(pose.position.x, pose.position.y, pose.position.z);
-        mesh.quaternion.set(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);
-        if (characterId === focusId && part === 'torso') focusTorso = pose;
+      const seenCharacters = new Set<CharacterId>();
+      for (const character of current.characters) {
+        seenCharacters.add(character.id);
+        const look = lookFor(character.id);
+        look.setStunned(character.stunned);
+        for (const body of character.bodies) {
+          const from = respawned.has(character.id) ? undefined : previousById.get(body.id);
+          const bodyPose = interpolatePose(from, body, alpha);
+          const group = look.parts.get(body.part);
+          if (group) pose(group, bodyPose);
+          if (character.id === focusId && body.part === 'torso') focusTorso = bodyPose;
+          if (character.id === playerCharacterId && body.part === 'head') playerHead = bodyPose;
+        }
       }
+      for (const [id, look] of characterLooks) {
+        if (seenCharacters.has(id)) continue;
+        // Geometry and materials are shared between looks, so there's nothing of its own to dispose.
+        for (const group of look.parts.values()) scene.remove(group);
+        characterLooks.delete(id);
+      }
+      placePlayerMarker(playerHead);
+
       const placement = cameraFor(focusTorso);
       if (placement) place(camera, placement);
-      for (const [id, mesh] of bodyMeshes) {
-        if (seen.has(id)) continue;
-        scene.remove(mesh);
-        // The mesh's own geometry and any child's (a head's visor).
-        mesh.traverse((part) => {
-          if (part instanceof THREE.Mesh) part.geometry.dispose();
-        });
-        bodyMeshes.delete(id);
-      }
       renderer.render(scene, camera);
     },
 

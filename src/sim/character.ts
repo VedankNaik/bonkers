@@ -1,12 +1,12 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { bodyPose } from './body-pose';
+import { CHARACTER_BODY_PLAN } from './body-plan';
 import type { GrabTargets } from './grab-targets';
 import { createHand, type Hand } from './hand';
 import { ANGULAR_AXES, createMotorisedJoint } from './joints';
 import type {
   BodyPartName,
   BodyPartPose,
-  BodyShape,
   CharacterId,
   CharacterSnapshot,
   HandSide,
@@ -22,35 +22,11 @@ import { sub } from './vec';
  * kept up by balance assist (pelvis spring + upright torques). Its two Hands
  * (see hand.ts) reach and Grab on their own.
  *
- * Built facing +z, so its left side is +x. All positions below are in the
- * standing pose, relative to the ground point between the feet.
+ * Its parts and joints are laid out in its body plan (body-plan.ts).
  */
 
-interface PartDef {
-  readonly shape: BodyShape;
-  readonly center: Vec3;
-}
-
-interface JointDef {
-  readonly parent: BodyPartName;
-  readonly child: BodyPartName;
-  readonly anchor: Vec3;
-}
-
-const ARM_X = 0.34;
-const LEG_X = 0.13;
-
-const PARTS: Readonly<Record<BodyPartName, PartDef>> = {
-  pelvis: { shape: { kind: 'capsule', radius: 0.17, halfHeight: 0.05 }, center: { x: 0, y: 0.86, z: 0 } },
-  torso: { shape: { kind: 'capsule', radius: 0.2, halfHeight: 0.2 }, center: { x: 0, y: 1.38, z: 0 } },
-  head: { shape: { kind: 'sphere', radius: 0.17 }, center: { x: 0, y: 2.0, z: 0 } },
-  leftUpperArm: { shape: { kind: 'capsule', radius: 0.08, halfHeight: 0.14 }, center: { x: ARM_X, y: 1.44, z: 0 } },
-  leftForearm: { shape: { kind: 'capsule', radius: 0.07, halfHeight: 0.15 }, center: { x: ARM_X, y: 1.0, z: 0 } },
-  rightUpperArm: { shape: { kind: 'capsule', radius: 0.08, halfHeight: 0.14 }, center: { x: -ARM_X, y: 1.44, z: 0 } },
-  rightForearm: { shape: { kind: 'capsule', radius: 0.07, halfHeight: 0.15 }, center: { x: -ARM_X, y: 1.0, z: 0 } },
-  leftLeg: { shape: { kind: 'capsule', radius: 0.1, halfHeight: 0.32 }, center: { x: LEG_X, y: 0.42, z: 0 } },
-  rightLeg: { shape: { kind: 'capsule', radius: 0.1, halfHeight: 0.32 }, center: { x: -LEG_X, y: 0.42, z: 0 } },
-};
+const PARTS = CHARACTER_BODY_PLAN.parts;
+const JOINTS = CHARACTER_BODY_PLAN.joints;
 
 const PART_NAMES = Object.keys(PARTS) as BodyPartName[];
 
@@ -59,17 +35,6 @@ const ARM_PARTS: Readonly<Record<HandSide, { readonly upperArm: BodyPartName; re
   right: { upperArm: 'rightUpperArm', forearm: 'rightForearm' },
 };
 const HAND_SIDES = Object.keys(ARM_PARTS) as HandSide[];
-
-const JOINTS: readonly JointDef[] = [
-  { parent: 'pelvis', child: 'torso', anchor: { x: 0, y: 1.08, z: 0 } },
-  { parent: 'torso', child: 'head', anchor: { x: 0, y: 1.82, z: 0 } },
-  { parent: 'torso', child: 'leftUpperArm', anchor: { x: ARM_X, y: 1.66, z: 0 } },
-  { parent: 'leftUpperArm', child: 'leftForearm', anchor: { x: ARM_X, y: 1.22, z: 0 } },
-  { parent: 'torso', child: 'rightUpperArm', anchor: { x: -ARM_X, y: 1.66, z: 0 } },
-  { parent: 'rightUpperArm', child: 'rightForearm', anchor: { x: -ARM_X, y: 1.22, z: 0 } },
-  { parent: 'pelvis', child: 'leftLeg', anchor: { x: LEG_X, y: 0.74, z: 0 } },
-  { parent: 'pelvis', child: 'rightLeg', anchor: { x: -LEG_X, y: 0.74, z: 0 } },
-];
 
 /** Pelvis centre height above the ground when standing. */
 const STANDING_PELVIS_HEIGHT = PARTS.pelvis.center.y;
