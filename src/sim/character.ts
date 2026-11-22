@@ -2,7 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { bodyPose } from './body-pose';
 import type { GrabTargets } from './grab-targets';
 import { createHand, type Hand } from './hand';
-import { ANGULAR_AXES, createMotorisedJoint } from './joints';
+import { ANGULAR_AXES, createMotorisedJoint, limitAngles, type AngleRange } from './joints';
 import type {
   BodyPartName,
   BodyPartPose,
@@ -35,6 +35,8 @@ interface JointDef {
   readonly parent: BodyPartName;
   readonly child: BodyPartName;
   readonly anchor: Vec3;
+  /** Always enforced, Stunned or not: only motors switch off. */
+  readonly limits: JointLimits;
 }
 
 const ARM_X = 0.34;
@@ -60,15 +62,52 @@ const ARM_PARTS: Readonly<Record<HandSide, { readonly upperArm: BodyPartName; re
 };
 const HAND_SIDES = Object.keys(ARM_PARTS) as HandSide[];
 
+type JointLimits = Readonly<Record<'x' | 'y' | 'z', AngleRange>>;
+
+/** A range in degrees. */
+function degrees(min: number, max: number): AngleRange {
+  return { min: (min * Math.PI) / 180, max: (max * Math.PI) / 180 };
+}
+
+/**
+ * The right side's limits from the left side's: mirroring across the body's middle keeps
+ * rotation about x (forward and back) and flips rotation about y and z.
+ */
+function mirrored({ x, y, z }: JointLimits): JointLimits {
+  return { x, y: { min: -y.max, max: -y.min }, z: { min: -z.max, max: -z.min } };
+}
+
+/**
+ * How far each joint turns from the standing pose, about the parent's axes (+x the Character's
+ * left, +y up, +z forward). Loose cartoon ranges, about 20% wider than a person's, so nothing
+ * bends the wrong way but the body stays floppy. Left side; the right side mirrors it.
+ * Signs: about x, negative swings a hanging limb forward and positive tips the torso or head
+ * forward; about z, positive swings a left limb out to the side.
+ * Rapier measures each axis as a component of the joint's rotation, so ranges stay within ±180°.
+ */
+const LIMITS = {
+  neck: { x: degrees(-70, 70), y: degrees(-80, 80), z: degrees(-45, 45) },
+  spine: { x: degrees(-35, 100), y: degrees(-55, 55), z: degrees(-40, 40) },
+  /** Arm raised forward overhead (raise-hands), back behind the body, out to the side. */
+  shoulder: { x: degrees(-175, 65), y: degrees(-100, 100), z: degrees(-35, 175) },
+  /**
+   * Bends forward only, never past straight (the solver lets a hard hit push a little past a
+   * limit, which gives the give a real elbow has); a little twist and almost no sideways give.
+   */
+  elbow: { x: degrees(-160, 0), y: degrees(-90, 90), z: degrees(-12, 12) },
+  /** Leg kicks forward well past horizontal, back a little, out to the side. */
+  hip: { x: degrees(-120, 45), y: degrees(-40, 40), z: degrees(-20, 60) },
+} as const satisfies Record<string, JointLimits>;
+
 const JOINTS: readonly JointDef[] = [
-  { parent: 'pelvis', child: 'torso', anchor: { x: 0, y: 1.08, z: 0 } },
-  { parent: 'torso', child: 'head', anchor: { x: 0, y: 1.82, z: 0 } },
-  { parent: 'torso', child: 'leftUpperArm', anchor: { x: ARM_X, y: 1.66, z: 0 } },
-  { parent: 'leftUpperArm', child: 'leftForearm', anchor: { x: ARM_X, y: 1.22, z: 0 } },
-  { parent: 'torso', child: 'rightUpperArm', anchor: { x: -ARM_X, y: 1.66, z: 0 } },
-  { parent: 'rightUpperArm', child: 'rightForearm', anchor: { x: -ARM_X, y: 1.22, z: 0 } },
-  { parent: 'pelvis', child: 'leftLeg', anchor: { x: LEG_X, y: 0.74, z: 0 } },
-  { parent: 'pelvis', child: 'rightLeg', anchor: { x: -LEG_X, y: 0.74, z: 0 } },
+  { parent: 'pelvis', child: 'torso', anchor: { x: 0, y: 1.08, z: 0 }, limits: LIMITS.spine },
+  { parent: 'torso', child: 'head', anchor: { x: 0, y: 1.82, z: 0 }, limits: LIMITS.neck },
+  { parent: 'torso', child: 'leftUpperArm', anchor: { x: ARM_X, y: 1.66, z: 0 }, limits: LIMITS.shoulder },
+  { parent: 'leftUpperArm', child: 'leftForearm', anchor: { x: ARM_X, y: 1.22, z: 0 }, limits: LIMITS.elbow },
+  { parent: 'torso', child: 'rightUpperArm', anchor: { x: -ARM_X, y: 1.66, z: 0 }, limits: mirrored(LIMITS.shoulder) },
+  { parent: 'rightUpperArm', child: 'rightForearm', anchor: { x: -ARM_X, y: 1.22, z: 0 }, limits: mirrored(LIMITS.elbow) },
+  { parent: 'pelvis', child: 'leftLeg', anchor: { x: LEG_X, y: 0.74, z: 0 }, limits: LIMITS.hip },
+  { parent: 'pelvis', child: 'rightLeg', anchor: { x: -LEG_X, y: 0.74, z: 0 }, limits: mirrored(LIMITS.hip) },
 ];
 
 /** Pelvis centre height above the ground when standing. */
@@ -194,12 +233,13 @@ export function createCharacter(world: RAPIER.World, id: CharacterId, feet: Vec3
 
   // Keyed by child part: each part has exactly one joint to its parent.
   const joints = new Map<BodyPartName, RAPIER.SphericalImpulseJoint>();
-  for (const { parent, child, anchor } of JOINTS) {
+  for (const { parent, child, anchor, limits } of JOINTS) {
     const data = RAPIER.JointData.spherical(sub(anchor, PARTS[parent].center), sub(anchor, PARTS[child].center));
     const joint = createMotorisedJoint(world, data, body(parent), body(child));
     // Adjacent parts overlap at the joint; non-adjacent parts are laid out apart.
     joint.setContactsEnabled(false);
     for (const axis of ANGULAR_AXES) joint.configureMotorModel(axis, RAPIER.MotorModel.AccelerationBased);
+    limitAngles(world, joint, limits);
     joints.set(child, joint);
   }
   const jointTo = (child: BodyPartName): RAPIER.SphericalImpulseJoint => {

@@ -17,3 +17,29 @@ export function createMotorisedJoint(
   const { handle } = world.createImpulseJoint(data, body1, body2, true);
   return new RAPIER.SphericalImpulseJoint(world.impulseJoints.raw, world.bodies, handle);
 }
+
+/** Limits (radians) on a joint's rotation about one axis of its frame. */
+export interface AngleRange {
+  readonly min: number;
+  readonly max: number;
+}
+
+/**
+ * Limit an impulse joint's rotation about each of its angular axes. rapier3d-compat 0.21 only
+ * exposes limits on revolute and prismatic joints, but its raw joint set limits any joint axis;
+ * spherical joints honour them too. Rapier measures each axis as the matching component of the
+ * relative rotation, so ranges must stay within ±180°.
+ */
+export function limitAngles(
+  world: RAPIER.World,
+  joint: RAPIER.ImpulseJoint,
+  ranges: Readonly<Record<'x' | 'y' | 'z', AngleRange>>,
+): void {
+  // The raw API takes its own axis enum, numbered like JointAxis.
+  const raw = world.impulseJoints.raw as unknown as { jointSetLimits(handle: number, axis: number, min: number, max: number): void };
+  const axes = { x: RAPIER.JointAxis.AngX, y: RAPIER.JointAxis.AngY, z: RAPIER.JointAxis.AngZ } as const;
+  for (const key of ['x', 'y', 'z'] as const) {
+    const { min, max } = ranges[key];
+    raw.jointSetLimits(joint.handle, axes[key], min, max);
+  }
+}

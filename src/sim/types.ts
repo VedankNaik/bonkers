@@ -67,6 +67,12 @@ export interface CharacterSpec {
  * so they mean the same thing whatever a body part weighs.
  */
 export interface Tuning {
+  /**
+   * Physics solver iterations per tick (whole number, at least 1). More keep joints and joint
+   * limits from giving under load (carrying, throwing, hard hits), at a proportional cost in
+   * physics time.
+   */
+  readonly solverIterations: number;
   /** Joint motor stiffness pulling each joint toward the standing pose (1/s^2). */
   readonly motorStiffness: number;
   /** Joint motor damping (1/s). */

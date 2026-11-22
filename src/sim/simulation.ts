@@ -22,6 +22,7 @@ const GRAVITY = 9.81;
 const OCCUPYING_MIN_HEIGHT = -1;
 
 const DEFAULT_TUNING: Tuning = {
+  solverIterations: 4,
   motorStiffness: 400,
   motorDamping: 40,
   pelvisSpring: 400,
@@ -179,6 +180,7 @@ export async function createSimulation(config: SimulationConfig = {}): Promise<S
 
     step(inputs: InputsByCharacterId): void {
       events = [];
+      world.numSolverIterations = Math.max(1, Math.round(tuning.solverIterations));
       for (const entry of characters.values()) {
         const requested = inputs[entry.id]?.respawn ?? false;
         if (requested && !entry.respawnRequestedLastTick) respawn(entry);
