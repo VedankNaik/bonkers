@@ -3,6 +3,9 @@ import type { Arena, BodyPartName, BodyPose, BodyShape, CharacterId, Snapshot } 
 import type { Ray } from './aim-ray';
 import type { CameraPlacement } from './cameras';
 import { interpolatePose, type InterpolatedPose } from './interpolate';
+// PROTOTYPE: plush Character looks (branch prototype/plush-characters).
+import { buildCharacterLook, speciesFor, type CharacterLook } from './plush-prototype/looks';
+import type { LookChoice, RenderStats } from './plush-prototype/switcher';
 
 const COLORS = {
   sky: 0x9fd3f5,
@@ -24,6 +27,8 @@ const VERTICAL_FOV = 60;
 export interface SceneViewOptions {
   /** The Character the player controls, drawn in its own colour. */
   readonly playerCharacterId: CharacterId;
+  /** PROTOTYPE: which look Characters are drawn in. */
+  readonly look: LookChoice;
 }
 
 /** Where to put the camera, given the focus Character's interpolated torso (undefined if it isn't in the snapshot). */
@@ -47,6 +52,8 @@ export interface SceneView {
   screenPointOf(event: MouseEvent): ScreenPoint;
   /** The ray from a camera at `placement` through a point on the canvas. */
   rayThrough(point: ScreenPoint, placement: CameraPlacement): Ray;
+  /** PROTOTYPE: what the last frame cost. */
+  stats(): RenderStats;
 }
 
 function geometryFor(shape: BodyShape): THREE.BufferGeometry {
@@ -59,7 +66,7 @@ function geometryFor(shape: BodyShape): THREE.BufferGeometry {
   }
 }
 
-export function createSceneView(container: HTMLElement, arena: Arena, { playerCharacterId }: SceneViewOptions): SceneView {
+export function createSceneView(container: HTMLElement, arena: Arena, { playerCharacterId, look }: SceneViewOptions): SceneView {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.shadowMap.enabled = true;
@@ -110,6 +117,28 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
     stunned: new THREE.MeshLambertMaterial({ color: COLORS.stunned }),
     visor: new THREE.MeshLambertMaterial({ color: COLORS.visor }),
   };
+
+  // PROTOTYPE: each Character's look, one group per body part.
+  const looks = new Map<CharacterId, CharacterLook>();
+  function lookFor(character: Snapshot['characters'][number]): CharacterLook {
+    let found = looks.get(character.id);
+    if (!found) {
+      found = buildCharacterLook({
+        variant: look.variant,
+        species: speciesFor(look.animal, character.id),
+        isPlayer: character.id === playerCharacterId,
+        shapes: new Map(character.bodies.map((b) => [b.part, b.shape])),
+      });
+      for (const group of found.parts.values()) scene.add(group);
+      looks.set(character.id, found);
+    }
+    return found;
+  }
+  // PROTOTYPE: a bobbing marker over the player's head, now that the player isn't drawn in its own colour.
+  const playerMarker = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.18, 4), new THREE.MeshBasicMaterial({ color: 0xffd23f }));
+  playerMarker.rotation.x = Math.PI;
+  playerMarker.visible = false;
+  scene.add(playerMarker);
 
   /** A dark visor across the front (local +z) of a head, so you can see which way a Character faces. */
   function addVisor(head: THREE.Mesh, radius: number): void {
@@ -176,14 +205,33 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
       // A respawned Character jumped there this tick; don't draw it sweeping up from below.
       const respawned = new Set(current.events.filter((e) => e.kind === 'respawn').map((e) => e.characterId));
       const seen = new Set<string>();
+      const seenCharacters = new Set<CharacterId>();
+      for (const character of current.characters) {
+        seenCharacters.add(character.id);
+        lookFor(character).setStunned(character.stunned);
+      }
+      playerMarker.visible = false;
       for (const { body, material, characterId, part } of allBodies(current)) {
         seen.add(body.id);
         const from = characterId !== undefined && respawned.has(characterId) ? undefined : previousById.get(body.id);
         const pose = interpolatePose(from, body, alpha);
-        const mesh = meshFor(body, material, part);
-        mesh.position.set(pose.position.x, pose.position.y, pose.position.z);
-        mesh.quaternion.set(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);
+        const character = characterId === undefined ? undefined : current.characters.find((c) => c.id === characterId);
+        const object = character && part ? lookFor(character).parts.get(part) : meshFor(body, material, part);
+        if (!object) continue;
+        object.position.set(pose.position.x, pose.position.y, pose.position.z);
+        object.quaternion.set(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);
         if (characterId === focusId && part === 'torso') focusTorso = pose;
+        if (characterId === playerCharacterId && part === 'head' && look.variant !== 'capsules') {
+          playerMarker.visible = true;
+          playerMarker.position.set(pose.position.x, pose.position.y + 0.55 + Math.sin(performance.now() / 250) * 0.04, pose.position.z);
+          playerMarker.rotation.y = performance.now() / 600;
+        }
+      }
+      for (const [id, found] of looks) {
+        if (seenCharacters.has(id)) continue;
+        for (const group of found.parts.values()) scene.remove(group);
+        found.dispose();
+        looks.delete(id);
       }
       const placement = cameraFor(focusTorso);
       if (placement) place(camera, placement);
@@ -197,6 +245,10 @@ export function createSceneView(container: HTMLElement, arena: Arena, { playerCh
         bodyMeshes.delete(id);
       }
       renderer.render(scene, camera);
+    },
+
+    stats() {
+      return { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles };
     },
 
     screenPointOf(event) {

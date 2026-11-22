@@ -10,6 +10,8 @@ import { createSceneView, type CameraFor, type ScreenPoint } from './scene-view'
 import { createTuningPanel, type Editable } from './tuning-panel';
 import { isGameKeyPress } from './keys';
 import { createSimulationMode, DEFAULT_NPC_TUNING, type NpcTuning } from '../npc';
+// PROTOTYPE: plush Character looks (branch prototype/plush-characters).
+import { mountLookSwitcher, readLookChoice } from './plush-prototype/switcher';
 
 const PLAYER_ID: CharacterId = 'player';
 const PLAYER_SPAWN: Vec3 = { x: 0, y: 0, z: 0 };
@@ -74,7 +76,9 @@ async function main(): Promise<void> {
   let current: Snapshot = previous;
 
   document.getElementById('status')?.remove();
-  const view = createSceneView(document.body, sim.arena, { playerCharacterId: PLAYER_ID });
+  const look = readLookChoice();
+  const view = createSceneView(document.body, sim.arena, { playerCharacterId: PLAYER_ID, look });
+  mountLookSwitcher(look, () => view.stats());
   // Simulation mode: every Dummy fights as an NPC, and the player can hand their own Character over too.
   const npcTuning: Editable<NpcTuning> = { ...DEFAULT_NPC_TUNING };
   const simulationMode = createSimulationMode(sim.arena, { playerId: PLAYER_ID, npcTuning: () => npcTuning });
